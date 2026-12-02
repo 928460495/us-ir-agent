@@ -456,7 +456,10 @@ def build(cal: dict, path: str) -> dict:
             P[f"prev_{tag}"] = [qrow(f"去年第{i + 1}季{name}", v,
                                      "全年 − 前三季（公司不为第四季度单报 10-Q）" if i == 3 else "取自 10-Q")
                                 for i, v in enumerate(IT[f"q_prev_{tag}"])]
-            P[f"cur_{tag}"] = [qrow(f"本年第{i + 1}季{name}", v, "已公布，取自 10-Q")
+            src = IT.get("cur_src") or []
+            P[f"cur_{tag}"] = [qrow(f"本年第{i + 1}季{name}", v,
+                                    "已公布，取自 8-K 业绩新闻稿（10-Q 尚未申报）"
+                                    if i < len(src) and src[i] == "8-K" else "已公布，取自 10-Q")
                                for i, v in enumerate(IT[f"q_cur_{tag}"])]
         for tag, name in (("rev", "营业收入"), ("cogs", "营业成本")):
             cur, prev = P[f"cur_{tag}"], P[f"prev_{tag}"]
@@ -476,6 +479,8 @@ def build(cal: dict, path: str) -> dict:
             c = ws.cell(r, 2, f"=({'+'.join(f'B{x}' for x in cur)})+{yoy}")
             c.font = Font(bold=True, size=10); c.number_format = NUM
             IT_ROWS[f"fy_{tag}"] = r; r += 1
+        if IT.get("pr_note"):
+            ws.cell(r, 1, f"注：{IT['pr_note']}").font = Font(size=9, color=GREY); r += 1
         if IT.get("implied_fy"):
             ws.cell(r, 1, "　〔参考〕占比法隐含全年营业收入").font = Font(size=10)
             c = ws.cell(r, 2, round(float(IT["implied_fy"]), 2)); c.font = F_H; c.number_format = NUM

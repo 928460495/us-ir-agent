@@ -873,7 +873,98 @@ def _by_position(qf: dict, fy_start: dt.date, nmax: int = 4) -> list:
     return out
 
 
-def interim_block(g: dict, ends: list[str]) -> dict | None:
+# ============================================================
+# 业绩新闻稿（8-K EX-99.1）：10-Q 未申报时取本季实际值
+# ============================================================
+# 为什么要做：NVDA-1127 分析时点在第三财季业绩 8-K 之后、10-Q 之前，首年锚定只用了
+# 两个季度实际值，第三季按（被一次性项目带偏的）同比外推 —— 已公开的实际值没用上。
+# 新闻稿是非结构化 HTML，所以只在「去年同季那一列与 XBRL 对得上」时才用（自检）。
+_PR_REV = ("revenue", "revenues", "total revenue", "total revenues", "net sales", "total net sales",
+           "net revenue", "net revenues", "total net revenue", "total net revenues")
+_PR_COGS = ("cost of revenue", "cost of revenues", "cost of sales", "cost of goods sold",
+            "total cost of revenue", "total cost of revenues", "total cost of sales")
+_PR_UNIT = (("in billions", 1000.0), ("in millions", 1.0), ("in thousands", 0.001))
+
+
+def _pr_label(s: str) -> str:
+    import re
+    s = re.sub(r"\(\d\)|\[\d\]|\*", "", s.replace("\xa0", " ")).strip().rstrip(":").strip()
+    return re.sub(r"\s+", " ", s).lower()
+
+
+def _pr_nums(cells: list[str]) -> list[float]:
+    """标签之后各格里的数（千分位、括号负数；「$」「—」等非数字格跳过）。"""
+    import re
+    out = []
+    for c in cells:
+        t = c.replace("\xa0", " ").replace("$", "").replace(",", "").strip()
+        m = re.fullmatch(r"\(?\s*(-?\d+(?:\.\d+)?)\s*\)?", t)
+        if m:
+            v = float(m.group(1))
+            out.append(-v if t.startswith("(") else v)
+    return out
+
+
+def _pr_end(text: str) -> str | None:
+    """表内第一个「October 26, 2026」式日期 → ISO（本季期末）；没有就 None。"""
+    import re
+    m = re.search(r"(January|February|March|April|May|June|July|August|September|October|November|December)"
+                  r"\s+(\d{1,2}),?\s+(\d{4})", text)
+    if not m:
+        return None
+    return dt.datetime.strptime(f"{m.group(1)} {m.group(2)} {m.group(3)}", "%B %d %Y").date().isoformat()
+
+
+def quarter_from_press_release(html: str, prev_rev: float, prev_cogs: float,
+                               tol: float = 0.005) -> tuple[dict | None, str]:
+    """新闻稿损益表 → ({"rev", "cogs"}（百万美元）, "end"（本季期末，ISO，读不到为 None）}, "")；
+    用不上时 (None, 原因)。
+
+    第一数值列是本季；去年同季取其后第一列营收与营业成本都与 XBRL 去年同季相差 ≤ tol 的列
+    （新闻稿有「本季 / 去年同季」两列，也有「本季 / 上季 / 去年同季」三列）。单位按表前后文字
+    （In millions / thousands / billions）换算成百万；没写单位时三种都试，以自检为准。"""
+    from bs4 import BeautifulSoup
+    if not prev_rev or not prev_cogs:
+        return None, "XBRL 去年同季营收或营业成本缺失，无法自检"
+    soup = BeautifulSoup(html, "html.parser")
+    reasons = []
+    for tb in soup.find_all("table"):
+        rows = {}
+        for tr in tb.find_all("tr"):
+            cells = [td.get_text(" ", strip=True) for td in tr.find_all(["td", "th"])]
+            if not cells:
+                continue
+            lbl = _pr_label(cells[0])
+            for key, syn in (("rev", _PR_REV), ("cogs", _PR_COGS)):
+                if key not in rows and lbl in syn:
+                    nums = _pr_nums(cells[1:])
+                    if len(nums) >= 2:
+                        rows[key] = nums
+        if len(rows) < 2:
+            continue
+        # 单位：先看表内，再按离表由近到远看表前的文字（同一份新闻稿里股数表常写 thousands）
+        scales = []
+        for t in [tb.get_text(" ", strip=True)] + [str(x) for x in tb.find_all_previous(string=True, limit=40)]:
+            hit = [sc for u, sc in _PR_UNIT if u in t.lower()]
+            if hit:
+                scales = hit[:1]
+                break
+        scales = scales or [1.0, 0.001, 1000.0]
+        for sc in scales:
+            r, c = [x * sc for x in rows["rev"]], [x * sc for x in rows["cogs"]]
+            for j in range(1, min(len(r), len(c))):
+                if abs(r[j] - prev_rev) / prev_rev <= tol and abs(c[j] - prev_cogs) / prev_cogs <= tol:
+                    if r[0] <= 0 or c[0] <= 0:
+                        return None, f"新闻稿本季营收或营业成本不为正（{r[0]:.0f} / {c[0]:.0f}）"
+                    return {"rev": r[0], "cogs": c[0], "end": _pr_end(tb.get_text(" ", strip=True))}, ""
+            reasons.append(f"去年同季列（营收 {r[1]:,.0f}、营业成本 {c[1]:,.0f} 百万）"
+                           f"与 XBRL（{prev_rev:,.0f}、{prev_cogs:,.0f}）相差超过 {tol:.1%}")
+    if reasons:
+        return None, "新闻稿" + reasons[0] + "，不用"
+    return None, "新闻稿里没有同时含营收与营业成本两行的损益表（营业成本行缺失或叫法不认识），不用"
+
+
+def interim_block(g: dict, ends: list[str], press_release_html: str | None = None) -> dict | None:
     """年报之后的已披露季度（按期间对位）+ 去年四季，供首年锚定；历史同期占比只作参考。
     年报之后一个季度都没有返回 None；本年已满四季时返回带 skip 原因的块（不截断照常锚定）。"""
     last = ends[-1]
@@ -904,6 +995,21 @@ def interim_block(g: dict, ends: list[str]) -> dict | None:
             if qs[3] is None and ann is not None and None not in qs[:3]:
                 qs[3] = ann - sum(qs[:3])          # 公司不为第四季度单报 10-Q：全年 − 前三季
     q_cur_rev, q_cur_cogs = cur_r[:nq], cur_c[:nq]
+    cur_src, pr_note, last_end = ["10-Q"] * nq, "", after[-1][1]
+    if press_release_html:
+        # 业绩 8-K 已发、10-Q 未申报的那一季（#2b，2026-12-02）：去年同季列与 XBRL 对上才并入
+        if nq >= 3:
+            pr_note = "业绩新闻稿是本财年第四季度（前三季 10-Q 已齐），第四季度由年报给出，不并入首年锚定"
+        elif None in q_cur_rev or None in q_cur_cogs:
+            pr_note = "本年已公布季度有缺口，业绩新闻稿那一季不并入"
+        else:
+            pq, why = quarter_from_press_release(press_release_html, q_prev_rev[nq], q_prev_cogs[nq])
+            if pq:
+                q_cur_rev, q_cur_cogs = q_cur_rev + [pq["rev"]], q_cur_cogs + [pq["cogs"]]
+                cur_src.append("8-K"); nq += 1
+                last_end = pq["end"] or last_end
+            else:
+                pr_note = f"业绩 8-K 那一季未并入：{why}"
 
     rev_i = sum(v for v in q_cur_rev if v is not None)
     have = None not in q_cur_rev and None not in q_cur_cogs
@@ -921,7 +1027,7 @@ def interim_block(g: dict, ends: list[str]) -> dict | None:
     yoy_fy = None
     if prev_lo and None not in q_prev_rev[:nq] and have and sum(q_prev_rev[:nq]) > 0 and arev.get(prev_hi):
         yoy_fy = arev[prev_hi] * (rev_i / sum(q_prev_rev[:nq]))
-    return dict(n_q=nq, first=after[0][0], last=after[-1][1], stable=bool(std is not None and std <= 0.03),
+    return dict(n_q=nq, first=after[0][0], last=last_end, cur_src=cur_src, pr_note=pr_note, stable=bool(std is not None and std <= 0.03),
                 q_prev_rev=q_prev_rev, q_prev_cogs=q_prev_cogs,
                 q_cur_rev=q_cur_rev, q_cur_cogs=q_cur_cogs,
                 implied_fy_yoy=round(yoy_fy, 2) if yoy_fy else None,

@@ -266,3 +266,105 @@ def test_美股旧工作簿没有方式行时按同比验算不报错(tmp_path):
     it = V.read_inputs(path)["it"]
     assert it["cogs_mode"] == 0
     assert it["fy_cogs"] == pytest.approx(cal["interim"]["fy_cogs"], rel=1e-9)
+
+
+# ---- #2b（2026-12-02）：业绩 8-K 已发、10-Q 未申报的季度用新闻稿实际值 ----
+import pathlib
+
+PR_OK = (pathlib.Path(__file__).parent / "fixtures" / "press_release_q3.html").read_text()
+
+
+def _thousands(html):
+    for a in ("115,800", "57,006", "29,200", "15,157", "86,600", "41,849"):
+        html = html.replace(a, a + ",000")
+    return html.replace("In millions", "In thousands")
+
+
+def test_新闻稿自检通过时取本季实际():
+    import us_data as D
+    q, why = D.quarter_from_press_release(PR_OK, prev_rev=57006, prev_cogs=15157)
+    assert why == ""
+    assert q["rev"] == pytest.approx(115800) and q["cogs"] == pytest.approx(29200)
+    assert q["end"] == "2026-10-26"
+
+
+def test_单位为千时换算成百万且自检照样通过():
+    import us_data as D
+    q, why = D.quarter_from_press_release(_thousands(PR_OK), prev_rev=57006, prev_cogs=15157)
+    assert why == "" and q["rev"] == pytest.approx(115800) and q["cogs"] == pytest.approx(29200)
+
+
+def test_去年同季列对不上XBRL时不用():
+    import us_data as D
+    q, why = D.quarter_from_press_release(PR_OK.replace("57,006", "58,006"), prev_rev=57006, prev_cogs=15157)
+    assert q is None and "去年同季" in why
+
+
+def test_缺成本行时不用():
+    import us_data as D
+    q, why = D.quarter_from_press_release(PR_OK.replace("Cost of revenue", "Other line"), 57006, 15157)
+    assert q is None and "营业成本" in why
+
+
+def test_本季_上季_去年同季三列时按自检认去年同季列():
+    import us_data as D
+    html = PR_OK.replace("<td>57,006</td>", "<td>90,000</td><td>$</td><td>57,006</td>", 1) \
+                .replace("<td>15,157</td>", "<td>25,000</td><td></td><td>15,157</td>", 1)
+    q, why = D.quarter_from_press_release(html, prev_rev=57006, prev_cogs=15157)
+    assert why == "" and q["rev"] == pytest.approx(115800)
+
+
+def _pr(cur, prev, end="September 30, 2025", prev_end="September 30, 2024"):
+    return ("<p>(In millions)</p><table><tr><td></td><td>Three Months Ended</td></tr>"
+            f"<tr><td></td><td>{end}</td><td>{prev_end}</td></tr>"
+            f"<tr><td>Total net sales</td><td>{cur[0]}</td><td>{prev[0]}</td></tr>"
+            f"<tr><td>Cost of sales</td><td>{cur[1]}</td><td>{prev[1]}</td></tr></table>")
+
+
+def test_interim_block并入新闻稿那一季_来源标8K():
+    import us_data as UD
+    cur = {("2025-01-01", "2025-03-31"): (110, 63), ("2025-04-01", "2025-06-30"): (121, 70)}
+    blk = UD.interim_block(_g({**Q24, **cur}, A), ENDS, press_release_html=_pr((132, 79), (120, 72)))
+    assert blk["n_q"] == 3 and blk["q_cur_rev"] == [110, 121, 132] and blk["q_cur_cogs"] == [63, 70, 79]
+    assert blk["cur_src"] == ["10-Q", "10-Q", "8-K"] and blk["pr_note"] == ""
+    assert blk["last"] == "2025-09-30" and blk["rev"] == 363
+    it, why = C.anchor_interim(blk)
+    assert why is None and it["k"] == 3
+
+
+def test_新闻稿是第四季度时不并入并写明原因():
+    import us_data as UD
+    cur = {(s.replace("2024", "2025"), e.replace("2024", "2025")): v for (s, e), v in Q24.items()}
+    blk = UD.interim_block(_g({**Q24, **cur}, A), ENDS,
+                           press_release_html=_pr((150, 90), (130, 78), "December 31, 2025", "December 31, 2024"))
+    assert blk["n_q"] == 3 and blk["cur_src"] == ["10-Q"] * 3 and "第四季度" in blk["pr_note"]
+
+
+def test_新闻稿自检不过时不并入并写明原因():
+    import us_data as UD
+    cur = {("2025-01-01", "2025-03-31"): (110, 63), ("2025-04-01", "2025-06-30"): (121, 70)}
+    blk = UD.interim_block(_g({**Q24, **cur}, A), ENDS, press_release_html=_pr((132, 79), (999, 72)))
+    assert blk["n_q"] == 2 and blk["cur_src"] == ["10-Q"] * 2 and "去年同季" in blk["pr_note"]
+
+
+def test_没有新闻稿时来源全是10Q且无说明():
+    import us_data as UD
+    cur = {("2025-01-01", "2025-03-31"): (110, 63)}
+    blk = UD.interim_block(_g({**Q24, **cur}, A), ENDS)
+    assert blk["cur_src"] == ["10-Q"] and blk["pr_note"] == ""
+
+
+def test_建表时8K季度注明来源_未并入原因写在第三节末尾(tmp_path):
+    from openpyxl import load_workbook
+    from conftest import load_cal
+    cal = load_cal()
+    cal["interim"]["cur_src"] = ["10-Q", "10-Q", "8-K"]
+    cal["interim"]["pr_note"] = ""
+    a = load_workbook(_build(tmp_path, cal))["1_Assumptions"]
+    notes = {str(a.cell(r, 1).value): str(a.cell(r, 6).value) for r in range(1, a.max_row + 1)}
+    assert "8-K" in notes["本年第3季营业收入"] and "10-Q" in notes["本年第1季营业收入"]
+    cal["interim"]["cur_src"] = ["10-Q"] * 3
+    cal["interim"]["pr_note"] = "新闻稿去年同季列对不上，不用"
+    a = load_workbook(_build(tmp_path, cal))["1_Assumptions"]
+    texts = [str(a.cell(r, c).value) for r in range(1, a.max_row + 1) for c in (1, 6)]
+    assert any("新闻稿去年同季列对不上" in t for t in texts)

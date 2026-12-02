@@ -200,14 +200,16 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
               px: pd.DataFrame | None = None, mkt: pd.DataFrame | None = None,
               facts: dict | None = None, shares: float | None = None,
               splits: list | None = None, meta: dict | None = None,
-              anchor: bool = True) -> dict:
+              anchor: bool = True, press_release_html: str | None = None) -> dict:
     """校准。上游（ir-agent）可注入数据，注入的部分不再自行取数：
 
     - stmts：与 `D.statements` 同形状的报表（事实账本供数，分析层与估值层同源）；
     - quote：`dict(source, price)`（账本里的现价，FMP → Tiingo）；
     - px / mkt：个股与标普 500 的日线收盘（列名 Close，索引为日期），β 回归用；
     - facts：us-gaap 事实（ir-agent 已落快照、按分析时点过滤过的同一份 companyfacts）；
-    - shares：封面在外股数（百万股）；splits：拆股记录 [(除权日, 比例)]。
+    - shares：封面在外股数（百万股）；splits：拆股记录 [(除权日, 比例)]；
+    - press_release_html：业绩 8-K（EX-99.1）原文，只在该季 10-Q 尚未申报时传入；去年同季列与
+      XBRL 对上才把那一季实际值并入首年锚定（`us_data.quarter_from_press_release`）。
 
     独立使用时仍走 yfinance → Stooq（Stooq 现为 JS 验证页，yfinance 需另装）。
     """
@@ -228,7 +230,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
 
     rf, rfd = D.riskfree()
     erp_i = D.damodaran_erp()          # 市场隐含 ERP，每月更新
-    itm, itm_skip = anchor_interim(D.interim_block(g, ends), enabled=anchor)   # 年报之后已披露的季度（首年锚定）
+    itm, itm_skip = anchor_interim(D.interim_block(g, ends, press_release_html), enabled=anchor)   # 年报之后已披露的季度（首年锚定）
     geo = D.geo_weighted_erp(symbol, erp_i["erp"])   # 收入地域加权 ERP
     px = px if px is not None else D.prices(meta["ticker"])
     mkt = mkt if mkt is not None else D.index_prices()
