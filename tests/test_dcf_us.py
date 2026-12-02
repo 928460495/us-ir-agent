@@ -246,3 +246,35 @@ def test_工作簿股数乘现价与账本市值的相对差():
     assert abs(rel - abs(D("388000000000") - D("2409.4975") * 10**6 * D("167.99"))
                / (D("2409.4975") * 10**6 * D("167.99"))) < D("1e-9")
     assert dcf._cap_rel_diff(D("2409.4975"), D("167.99"), FactLedger(), date(2026, 11, 15)) is None
+
+
+# ── #2b（2026-12-02）：待申报季度的业绩新闻稿交给校准 ─────────────────
+PR_HTML = "<p>(In millions)</p><table><tr><td>Revenue</td><td>1</td><td>2</td></tr></table>"
+
+
+def test_有待申报季度时把新闻稿快照交给校准(tmp_path, monkeypatch):
+    from datetime import datetime
+    seen = _stub_engine(monkeypatch, {})
+    led, ctx = _ctx(tmp_path)
+    ctx["pending_8k_sid"] = ctx["store"].save(source="sec_8k_doc", payload=PR_HTML, url="u",
+                                              fetched_at=datetime.now())
+    D_, C_, _, _ = _engine_mods()
+    dcf._calibrate_us(D_, C_, "AAPL", AS_OF, led, 5, ctx)
+    assert seen["press_release_html"] == PR_HTML
+
+
+def test_没有待申报季度时不传新闻稿(tmp_path, monkeypatch):
+    seen = _stub_engine(monkeypatch, {})
+    led, ctx = _ctx(tmp_path)
+    D_, C_, _, _ = _engine_mods()
+    dcf._calibrate_us(D_, C_, "AAPL", AS_OF, led, 5, ctx)
+    assert seen.get("press_release_html") is None
+
+
+def test_新闻稿快照读不到时不传也不抛(tmp_path, monkeypatch):
+    seen = _stub_engine(monkeypatch, {})
+    led, ctx = _ctx(tmp_path)
+    ctx["pending_8k_sid"] = "sec_8k_doc_missing"
+    D_, C_, _, _ = _engine_mods()
+    dcf._calibrate_us(D_, C_, "AAPL", AS_OF, led, 5, ctx)
+    assert seen.get("press_release_html") is None

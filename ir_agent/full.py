@@ -234,7 +234,16 @@ def _dcf_kw(r) -> dict:
         return kw
     m = r.sec_meta or {}
     return {"us_ctx": {"store": r.store, "companyfacts_sid": m.get("companyfacts_sid"),
-                       "submissions_sid": m.get("submissions_sid"), "fye": m.get("fye", "")}}
+                       "submissions_sid": m.get("submissions_sid"), "fye": m.get("fye", ""),
+                       "pending_8k_sid": m.get("pending_8k_sid", "")}}
+
+
+def _note_pending_8k(r, res) -> None:
+    """待申报季度的业绩新闻稿快照号放进 sec_meta，估值层（`_dcf_kw`）据此并入首年锚定。
+    第一阶段采集与后续阶段读回都走这里 —— 后续阶段不重采，只能靠落盘的公告结果带过去。"""
+    sid = getattr(res, "pending_8k_sid", "") or ""
+    if sid and getattr(r, "sec_meta", None) is not None:
+        r.sec_meta["pending_8k_sid"] = sid
 
 
 def _company_name(code: str) -> str:
@@ -734,6 +743,7 @@ def _restore_announce(r, out: Path) -> list[str]:
     if r.corpus is None:
         r.corpus = Corpus(as_of=r.as_of)
     res = announce.load(path, r.corpus)
+    _note_pending_8k(r, res)
     if res.docs:
         # 第二阶段的产物是 report.md，读者不会再回头去看第一阶段的终端
         # 输出——候选/挑选/取文失败这些计数要在这里再说一遍。
@@ -799,6 +809,7 @@ def _load_announce(code: str, r, as_of: date, out: Path,
             sub = r.store.load(r.sec_meta["submissions_sid"]).payload
             res = gather_us(sub=sub, as_of=as_of, corpus=r.corpus, store=r.store,
                             company=sub.get("name") or code)
+            _note_pending_8k(r, res)
             # 电话会纪要（defeatbeta 转存）一并放进公告结果，随之落盘、第二阶段读回
             from ir_agent.sources.transcripts import fetch_transcripts
             calls, call_err = fetch_transcripts(code, as_of, r.store)

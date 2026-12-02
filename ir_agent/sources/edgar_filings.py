@@ -97,6 +97,8 @@ def gather_us(*, sub: dict, as_of: date, corpus, store, company: str,
     r = sub.get("filings", {}).get("recent", {})
     cik = int(sub.get("cik") or 0)
     start = as_of - timedelta(days=round(months * 30.5))
+    pending = bool(pending_report(sub, as_of))
+    latest_pr = None                                  # (申报日, EX-99.1 快照号)
     for i, form in enumerate(r.get("form", [])):
         if form not in ("8-K", "8-K/A"):
             continue
@@ -122,13 +124,15 @@ def gather_us(*, sub: dict, as_of: date, corpus, store, company: str,
                     continue
             else:
                 url = f"{base}/{r['primaryDocument'][i]}"
-            html, _ = edgar.get_text(url, {}, "sec_8k_doc", store)
+            html, sid = edgar.get_text(url, {}, "sec_8k_doc", store)
         except edgar.SecIdentityMissing:
             raise
         except Exception as e:                               # noqa: BLE001
             res.fetch_failed += 1
             res.fetch_failed_reasons.append(f"8-K {acc}（{filed}）：{e.__class__.__name__}")
             continue
+        if pending and picked == EARNINGS and (latest_pr is None or filed > latest_pr[0]):
+            latest_pr = (filed, sid)
         doc = Document(doc_id=f"sec8k_{acc}", url=url, publisher=company, tier=Tier.COMPANY,
                        title=f"8-K {ITEM_NAMES[picked]}（{filed.isoformat()}）",
                        published=filed, retrieved=as_of, text=html_text(html),
@@ -144,6 +148,7 @@ def gather_us(*, sub: dict, as_of: date, corpus, store, company: str,
         if idx is not None:
             _add_exhibits(res, idx, url, acc=acc, filed=filed, as_of=as_of, corpus=corpus,
                           store=store, company=company)
+    res.pending_8k_sid = latest_pr[1] if latest_pr else ""
     return res
 
 

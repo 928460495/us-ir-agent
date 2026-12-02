@@ -381,12 +381,22 @@ def _calibrate_us(D, C, code: str, as_of: date, ledger, years: int, us_ctx: dict
                              "不另行直连 SEC 补取（那一份不按分析时点过滤，与分析层不同源）")
     try:
         mi = M.market_inputs(code, as_of, store, ledger)
+        # 业绩 8-K 已发、10-Q 未申报的那一季（#2b，2026-12-02）：读第一阶段落的 EX-99.1 快照，
+        # 交给 us-dcf 自检后并入首年锚定。读不到就不传（照旧只用 10-Q），不另行联网。
+        pr_kw = {}
+        if us_ctx.get("pending_8k_sid"):
+            try:
+                html = store.load(us_ctx["pending_8k_sid"]).payload
+                if isinstance(html, str) and html:
+                    pr_kw["press_release_html"] = html
+            except Exception:                                # noqa: BLE001
+                pass
         # 美股首年锚定打开（用户 2026-11-17，推翻 2026-10-27 的关闭决定）：首年已有 10-Q 就用
         # 已公布季度实际 + 其余季度按去年同季 × (1 + 年初至今同比) 外推，与 A 股同一规则；门③ 的首年
         # 判断项同样取锚定值（spec 2026-11-17-year1-anchor）。
         cal = C.calibrate(code, years, anchor=True, meta=_us_meta(code, sub), facts=M.pit_us_gaap(doc, as_of),
                           shares=float(shares.value) / 1e6, splits=mi["splits"],
-                          quote=mi["quote"], px=mi["px"], mkt=mi["mkt"])
+                          quote=mi["quote"], px=mi["px"], mkt=mi["mkt"], **pr_kw)
     except DcfUnavailable:
         raise
     except Exception as e:                                   # noqa: BLE001

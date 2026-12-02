@@ -195,6 +195,9 @@ class AnnounceResult:
     # 历史字段：模型挑选时代记录「模型给了但不合法的挑选」。挑选已不经模型，
     # 新采集恒为空；保留它是为了读回旧的 announce.json 不出错。
     ignored: list[str] = field(default_factory=list)
+    # 美股：最新一季业绩 8-K 已发、定期报告未申报时，那份 EX-99.1 原文的快照号（只取最新一份）。
+    # 估值层据此把那一季实际值并入首年锚定（#2b，2026-12-02）。A 股恒为空。
+    pending_8k_sid: str = ""
 
 
 def pdf_text(data: bytes) -> str:
@@ -443,6 +446,7 @@ def save(res: AnnounceResult, path: Path | str) -> None:
         "fetch_failed": res.fetch_failed,
         "fetch_failed_reasons": res.fetch_failed_reasons,
         "ignored": res.ignored,
+        "pending_8k_sid": res.pending_8k_sid,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -479,7 +483,8 @@ def load(path: Path | str, corpus) -> AnnounceResult:
             untyped=int(raw.get("untyped", 0)),
             fetch_failed=int(raw.get("fetch_failed", 0)),
             fetch_failed_reasons=_str_list_field(raw, "fetch_failed_reasons"),
-            ignored=_str_list_field(raw, "ignored"))
+            ignored=_str_list_field(raw, "ignored"),
+            pending_8k_sid=str(raw.get("pending_8k_sid") or ""))
         docs_raw = list(raw.get("docs", []))
     except Exception:                                       # noqa: BLE001
         # 顶层不是 dict（没有 .get）、docs 不可迭代、或某个计数字段不是

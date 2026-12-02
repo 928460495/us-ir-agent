@@ -122,3 +122,40 @@ def test_纪要取不到时记一条说明不中断(fake, monkeypatch, tmp_path)
     r = SimpleNamespace(code="AAPL", corpus=None, store=store, sec_meta={"submissions_sid": sid})
     notes = full._load_announce("AAPL", r, AS_OF, tmp_path, {})
     assert len(r.corpus.docs) == 1 and any("defeatbeta 不可达" in n for n in notes)
+
+
+# ---- #2b（2026-12-02）：待申报季度的业绩新闻稿快照号 ----
+Q10 = ("10-Q", "2026-05-02", "2026-03-28", "0000320193-26-000012", "aapl-20260328.htm", "")
+
+
+def test_定期报告未申报时记下业绩新闻稿快照号(fake):
+    res, _ = _gather([EARN, Q10])
+    assert res.pending_8k_sid == "sid_ex"
+
+
+def test_定期报告已申报时不记快照号(fake):
+    res, _ = _gather([EARN])                                      # 没有更早的定期报告 → 不算待申报
+    assert res.pending_8k_sid == ""
+
+
+def test_快照号随公告落盘读回(fake, tmp_path):
+    res, _ = _gather([EARN, Q10])
+    announce.save(res, tmp_path / "a.json")
+    assert announce.load(tmp_path / "a.json", Corpus(as_of=AS_OF)).pending_8k_sid == "sid_ex"
+
+
+def test_第一阶段采集后快照号进sec_meta_第二阶段读回照样有(fake, monkeypatch, tmp_path):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from ir_agent import full
+    from ir_agent.sources import transcripts
+    monkeypatch.setattr(transcripts, "fetch_transcripts", lambda t, as_of, store: ([], ""))
+    store = SnapshotStore(tmp_path / "snap")
+    sid = store.save(source="sec_submissions", payload=_sub([EARN, Q10]), url="u", fetched_at=datetime.now())
+    r = SimpleNamespace(code="AAPL", corpus=None, store=store, sec_meta={"submissions_sid": sid}, as_of=AS_OF)
+    full._load_announce("AAPL", r, AS_OF, tmp_path, {})
+    assert r.sec_meta["pending_8k_sid"] == "sid_ex"
+    r2 = SimpleNamespace(code="AAPL", corpus=None, store=store, sec_meta={"submissions_sid": sid}, as_of=AS_OF)
+    full._restore_announce(r2, tmp_path)
+    assert r2.sec_meta["pending_8k_sid"] == "sid_ex"
+    assert full._dcf_kw(r2)["us_ctx"]["pending_8k_sid"] == "sid_ex"
