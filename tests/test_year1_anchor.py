@@ -322,3 +322,86 @@ def test_M5_腾讯返回空数据时降级新浪():
                 return _R({"code": 1, "msg": "param error", "data": {}})
             return _R([{"day": "2026-10-21", "close": "118.990"}])
     assert quotes.close_asof("sh600183", date(2026, 10, 21), session=_S()) == (date(2026, 10, 21), D("118.990"))
+
+
+# ---- #2c（2026-12-02）：锚定毛利率越出已公布与可比季度范围时标疑点；规则说明随外推方式变化 ----
+NV_Q = dict(q_prev_rev=[44062, 46743, 57006, 68127], q_prev_cogs=[17394, 12890, 15157, 17034],
+            q_cur_rev=[81615, 96221], q_cur_cogs=[20458, 24079])
+OLD_NV = dict(k=2, fy_rev=422901.27, fy_cogs=91878.52, cogs_mode="yoy", one_off=[], **NV_Q)   # 旧规则：78.27%
+NEW_NV = dict(k=2, fy_rev=422901.27, fy_cogs=422901.27 * (1 - 0.749561), cogs_mode="ytd_gm", gm_ytd=0.749561,
+              one_off=[dict(q=1, gm=0.605238, rest_gm=0.737712, cur_gm=0.749335)], **NV_Q)
+DESAY = dict(k=2, fy_rev=331.2794476735531, fy_cogs=272.3178470640971, cogs_mode="yoy", one_off=[],
+             q_prev_rev=[67.9196, 78.5226, 76.9233, 102.2063], q_prev_cogs=[53.9822, 62.6923, 62.6864, 84.1289],
+             q_cur_rev=[64.9518, 84.0577], q_cur_cogs=[52.8731, 67.7105])
+
+
+def test_锚定毛利率越界时给疑点():
+    s = dcf.anchor_range_doubt(OLD_NV)
+    assert "78.27%" in s and "73.41%" in s and "75.00%" in s, s
+    assert "Q1–Q2" in s and "Q3–Q4" in s
+
+
+def test_新规则下NV不越界_德赛西威季节性下滑不误报():
+    assert dcf.anchor_range_doubt(NEW_NV) == ""
+    assert dcf.anchor_range_doubt(DESAY) == ""
+
+
+def test_缺季度数据或无锚定时不给疑点():
+    assert dcf.anchor_range_doubt(None) == ""
+    assert dcf.anchor_range_doubt({"k": 2, "fy_rev": 1.0, "fy_cogs": 0.5}) == ""
+
+
+def test_规则说明随外推方式变化():
+    t = assume.anchor_rule_text(NEW_NV)
+    assert "按本年已公布季度毛利率" in t and "74.96%" in t and "一次性项目" in t and "60.52%" in t
+    assert "年初至今同比" in assume.anchor_rule_text(OLD_NV)
+    assert "8-K" in assume.anchor_rule_text({**OLD_NV, "k": 3, "cur_src": ["10-Q", "10-Q", "8-K"]})
+
+
+def _nv_cal(it):
+    return {"interim": {"label": "前 2 个季度", **it}, "periods": {"annual": ["FY2026"], "proj": []},
+            "rev": {"FY2026": 215938.0}}
+
+
+def test_anchor_from_cal带上外推方式与季度数():
+    a = assume.anchor_from_cal(_nv_cal(NEW_NV))
+    assert a["cogs_mode"] == "ytd_gm" and a["one_off"][0]["q"] == 1
+    assert a["q_cur_rev"] == NV_Q["q_cur_rev"] and a["q_prev_cogs"] == NV_Q["q_prev_cogs"]
+
+
+def test_越界疑点与外推方式进横幅():
+    from ir_agent import full
+    b = full._anchor_banner(_nv_cal(OLD_NV), ["FY2027"], us=True)
+    assert "超出已公布与可比季度的范围" in b
+    b2 = full._anchor_banner(_nv_cal(NEW_NV), ["FY2027"], us=True)
+    assert "按本年已公布季度毛利率" in b2 and "超出" not in b2
+
+
+def test_越界疑点与外推方式进审核者事实():
+    from types import SimpleNamespace
+    from ir_agent import assume_review
+    a = SimpleNamespace(margin_bases={}, code="NVDA")
+    text = "\n".join(assume_review._anchor_lines(a, assume.anchor_from_cal(_nv_cal(OLD_NV))))
+    assert "超出已公布与可比季度的范围" in text
+    text2 = "\n".join(assume_review._anchor_lines(a, assume.anchor_from_cal(_nv_cal(NEW_NV))))
+    assert "按本年已公布季度毛利率" in text2
+
+
+def test_锚定规则与疑点由同一函数给研报():
+    rule, doubt = dcf.anchor_report_bits(_nv_cal(OLD_NV))
+    assert "年初至今同比" in rule and "超出已公布与可比季度的范围" in doubt
+    rule2, doubt2 = dcf.anchor_report_bits(_nv_cal(NEW_NV))
+    assert "按本年已公布季度毛利率" in rule2 and doubt2 == ""
+    assert dcf.anchor_report_bits({"interim": None}) == ("", "")
+
+
+def test_越界疑点与外推方式进研报附录():
+    from types import SimpleNamespace
+    from ir_agent import full
+    a = SimpleNamespace(rows=[], margin_bases={}, anchor_y1=(D("0.95"), D("0.75")), code="NVDA", decomps=None,
+                        margin_rebased=lambda: False)
+    rule, doubt = dcf.anchor_report_bits(_nv_cal(OLD_NV))
+    line, md = full._assumption_caveats(a, anchor_doubt=doubt, anchor_rule=rule)
+    assert "超出已公布与可比季度的范围" in md and "年初至今同比" in line
+    assert "78.27%" not in line                       # 进提示词的那句不带数字
+

@@ -2739,7 +2739,8 @@ def _human_edit_lines(edits: list[str]) -> list[str]:
     return [f"判断项经人工调整：{x}（签名确认）" for x in edits]
 
 
-def _assumption_caveats(a, anchor_note: str = "") -> tuple[str, str]:
+def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
+                        anchor_rule: str = "") -> tuple[str, str]:
     """判断项的软处要跟着交付物走：(进提示词的一句话, 追加进 report.md 的附录)。
 
     两件事，分别说：
@@ -2777,7 +2778,7 @@ def _assumption_caveats(a, anchor_note: str = "") -> tuple[str, str]:
     rebased = a.margin_rebased()
     anchored = getattr(a, "anchor_y1", None) is not None
     if (not unverified and not estimated and not anchor_note and not rebased
-            and not anchored):
+            and not anchored and not anchor_doubt):
         return "", ""
 
     from ir_agent.market import is_us
@@ -2793,7 +2794,10 @@ def _assumption_caveats(a, anchor_note: str = "") -> tuple[str, str]:
     info: list[str] = []
     if anchored:
         from ir_agent import assume as _A
-        info.append("**首年取锚定值**：已公布季度用实际、其余季度按年初至今同比外推的全年数，"
+        # 规则说明带数字（一次性项目的毛利率），不能进提示词：有规则时只说外推方式，数字在附录
+        _how = ("其余季度按年初至今同比外推，去年同季有一次性项目时营业成本改按本年已公布季度毛利率外推"
+                if "一次性项目" in anchor_rule else "其余季度按年初至今同比外推")
+        info.append(f"**首年取锚定值**：已公布季度用实际、{_how}的全年数，"
                     "是数据而不是判断"
                     + ("，首年各因子的取值是对它的拆解" if _A.has_model(a) else ""))
     if rebased:
@@ -2820,6 +2824,11 @@ def _assumption_caveats(a, anchor_note: str = "") -> tuple[str, str]:
     prompt_line = "".join(parts)
 
     body: list[str] = ["", "---", "", "## ⚠ 判断项依据核验", ""]
+    if anchor_doubt:
+        says.append("首年锚定毛利率**超出已公布与可比季度的范围**，估值一节须写明首年数字待核对")
+        body += [f"**锚定疑点：{anchor_doubt}。**", ""]
+    if anchor_rule:
+        body += [f"首年锚定规则（本次）：{anchor_rule}。", ""]
     if anchor_note:
         body += [f"**{anchor_note}**", "",
                  "季度估算的明细（去年各季、本年已公布各季、年初至今同比）见工作簿"
@@ -3627,8 +3636,12 @@ def _anchor_banner(cal: dict, labels: list[str], rebased: bool = False, us: bool
         f"水平**，因此这些年份同样不能用「{base} + 累计 pp」手算复现——"
         "批准时请核对下表显示的合成结果本身，而不是自己重新加总；"
         if rebased else "批准时请把注意力放在后续年份；")
-    return (f"> ℹ **{first} 取锚定值**（{it.get('label') or '已披露中期'}）：按季度估算——"
-            f"{qs} 已公布、用实际，其余季度按去年同季 ×（1 + 年初至今同比）外推（营收 "
+    from ir_agent import assume as _A
+    anchor = _A.anchor_from_cal(cal) or {}
+    doubt = dcf.anchor_range_doubt(anchor)
+    doubt_line = f"> ⚠ **锚定疑点**：{doubt}。\n>\n" if doubt else ""
+    return (doubt_line + f"> ℹ **{first} 取锚定值**（{it.get('label') or '已披露中期'}）：按季度估算——"
+            f"{_A.anchor_rule_text(anchor)}（年初至今同比：营收 "
             f"{float(it.get('g_rev') or 0):+.2%}、营业成本 {float(it.get('g_cogs') or 0):+.2%}），"
             f"三档相同：营收增速 {g1:.2%}、毛利率 {m1:.2%}。下表 {first} 已是这两个数（是数据，"
             f"不是判断；分解模式下各因子的首年取值是对它的拆解），{rebase_note}"
@@ -3959,13 +3972,17 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
             # 是「人批准的数没被用上」——换个前缀，不另起一条重复的。
             if dcf_res.anchor_note and x == dcf_res.anchor_note:
                 skipped.append(f"判断项被锚定覆盖：{x}")
+            elif dcf_res.anchor_doubt and x == dcf_res.anchor_doubt:
+                skipped.append(f"首年锚定疑点：{x}")
             else:
                 skipped.append(f"估值健全性：{x}")
 
     cost = 0.0
     # 判断项的软处（依据未逐字核验 / 取值是估计）要跟着交付物走，见 `_assumption_caveats`。
     caveat, caveats_md = _assumption_caveats(
-        a, anchor_note=((dcf_res.anchor_note if dcf_res is not None else "") or y1_override))
+        a, anchor_note=((dcf_res.anchor_note if dcf_res is not None else "") or y1_override),
+        anchor_doubt=(dcf_res.anchor_doubt if dcf_res is not None else ""),
+        anchor_rule=(dcf_res.anchor_rule if dcf_res is not None else ""))
     if dcf_res is not None:
         full, cost, ferr, debate_md, dnote = _write_full_report(
             code, r, body, model, dcf_res, _prompt_bundle(pr), out,

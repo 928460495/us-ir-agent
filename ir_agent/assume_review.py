@@ -254,10 +254,14 @@ def _anchor_lines(a, anchor: dict) -> list[str]:
     g1, m1 = assume.anchor_year1(anchor)["base"]
     k = int(anchor.get("k") or 0)
     qs = "Q1" + (f"–Q{k}" if k > 1 else "")
+    from ir_agent import dcf
     lines = ["", "【首年锚定】（代码的处理，填写者改不了）",
-             f"- 首个预测年按季度估算：{qs} 已公布、用实际，其余季度按年初至今同比外推"
-             f"（营收 {anchor['g_rev']:+.2%}、营业成本 {anchor['g_cogs']:+.2%}）。三档相同，"
+             f"- 首个预测年按季度估算：{assume.anchor_rule_text(anchor)}"
+             f"（年初至今同比：营收 {anchor['g_rev']:+.2%}、营业成本 {anchor['g_cogs']:+.2%}）。三档相同，"
              f"建模时第 1 年用这组值替换合成表的第 1 年：营收增速 {g1:.2%}；毛利率 {m1:.2%}"]
+    doubt = dcf.anchor_range_doubt(anchor)
+    if doubt:
+        lines.append(f"- ⚠ 锚定疑点（代码核对，只标注不改数）：{doubt}")
     mb = a.margin_bases or {}
     from ir_agent.market import is_us
     base_name = "10-K 基期" if is_us(getattr(a, "code", "") or "000000") else "年报基期"
