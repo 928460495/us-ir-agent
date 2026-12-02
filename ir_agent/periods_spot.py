@@ -19,3 +19,16 @@ def spot_period(d: date) -> str:
 def is_spot(period: str) -> bool:
     import re
     return bool(re.fullmatch(SPOT_PATTERN, period))
+
+
+# 本司与同业报价日相差不超过这么多个自然日，就视为同一时点（用户 2026-12-02 定）。
+# 只用于美股可比与相对估值（A 股不改，用户 2026-12-02 定）：美股同业批量行情只有当天价，节假日、时区会让两边错开一两天。
+QUOTE_WINDOW_DAYS = 3
+
+
+def quote_gap_days(a: date, b: date) -> int:
+    return abs((a - b).days)
+
+
+def within_quote_window(a: date, b: date) -> bool:
+    return quote_gap_days(a, b) <= QUOTE_WINDOW_DAYS

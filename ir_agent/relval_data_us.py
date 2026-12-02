@@ -94,6 +94,7 @@ def gather_us(r, as_of: date, snapshot_dir) -> tuple[PeerObs, list[PeerObs], lis
     comps_codes = list(getattr(r, "comps_codes", None) or [])
     notes: list[str] = []
     from ir_agent.full import _peer_date_gap_note
+    from ir_agent.periods_spot import QUOTE_WINDOW_DAYS, quote_gap_days, within_quote_window
     gap = _peer_date_gap_note(qday, {t: q.as_of for t, q in quotes.items()})
     if gap:
         notes.append(gap)
@@ -105,9 +106,11 @@ def gather_us(r, as_of: date, snapshot_dir) -> tuple[PeerObs, list[PeerObs], lis
         if q is None:
             notes.append(f"{t} {b.name}：无行情（Tiingo IEX 未返回），剔除")
             continue
-        if q.as_of != qday:
+        if not within_quote_window(q.as_of, qday):
+            # 3 天容差（用户 2026-12-02），与可比同一条规则
             notes.append(f"{t} {b.name}：行情停在 {q.as_of.isoformat()}，与本司报价日 "
-                         f"{qday.isoformat()} 不同（可能停牌），剔除")
+                         f"{qday.isoformat()} 相差 {quote_gap_days(q.as_of, qday)} 天"
+                         f"（超过 {QUOTE_WINDOW_DAYS} 天，可能停牌），剔除")
             continue
         cap, why = peer_market_cap(b.facts, q, as_of)
         if cap is None:

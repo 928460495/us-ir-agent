@@ -1570,25 +1570,44 @@ def _load_comps_us(code: str, r, as_of: date) -> tuple[str, str, str]:
     gap = _peer_date_gap_note(qday, {t: q.as_of for t, q in (r.peer_quotes or {}).items()})
     if gap:
         return "", "", f"可比（{gap}）"
+    from ir_agent.periods_spot import QUOTE_WINDOW_DAYS, quote_gap_days, within_quote_window
+
     sized, dropped = [], []
+    n_gap = n_cap = n_none = 0
+    kept_days = []
     for t, b in books.items():
         q = r.peer_quotes.get(t)
         if q is None:
             dropped.append((t, "无行情"))
+            n_none += 1
             continue
-        if qday is not None and q.as_of != qday:
-            dropped.append((t, f"行情停在 {q.as_of.isoformat()}，与本司报价日 {qday.isoformat()} 不同"))
+        if qday is not None and not within_quote_window(q.as_of, qday):
+            # 3 天容差（用户 2026-12-02）：节假日、时区让两边错开一两天是常态，不算不同时点
+            dropped.append((t, f"行情停在 {q.as_of.isoformat()}，与本司报价日 {qday.isoformat()} "
+                               f"相差 {quote_gap_days(q.as_of, qday)} 天（超过 {QUOTE_WINDOW_DAYS} 天）"))
+            n_gap += 1
             continue
         cap, why = peer_market_cap(b.facts, q, as_of)
         if cap is None:
             dropped.append((t, why))
+            n_cap += 1
             continue
         sized.append(Sized(t, b.name, cap))
+        kept_days.append(q.as_of)
+    day_note = ""
+    if qday is not None and kept_days and max(quote_gap_days(d, qday) for d in kept_days):
+        lo, hi = min(kept_days), max(kept_days)
+        span = lo.isoformat() if lo == hi else f"{lo.isoformat()}～{hi.isoformat()}"
+        day_note = (f"同业报价日 {span}，本司报价日 {qday.isoformat()}，相差 "
+                    f"{max(quote_gap_days(d, qday) for d in kept_days)} 天（{QUOTE_WINDOW_DAYS} 天内视为同一时点）\n")
     pool, pool_note = _comps_pool(sized, books, r.peer_set.classification.path)
     if mc is not None:
         pool.append(Sized(code, r.peer_set.target_name, mc.value))
     chosen, me = nearest(pool, code)
     if not chosen:
+        if not sized:
+            return "", "", (f"可比（同业全部被剔除：报价日相差超过 {QUOTE_WINDOW_DAYS} 天 {n_gap} 家、"
+                            f"无股数 {n_cap} 家、无行情 {n_none} 家）")
         return "", "", "可比（同业市值全部取不到）"
     sel = Selection(target=code, chosen=chosen, universe=len(r.peer_set.members), dropped=dropped,
                     target_cap=me.market_cap if me else None)
@@ -1607,7 +1626,7 @@ def _load_comps_us(code: str, r, as_of: date) -> tuple[str, str, str]:
     except (InsufficientPeers, ValueError) as e:
         return sel.summary(), "", f"可比分析（{e}）"
     comps_facts(table, r.ledger)
-    return (f"{pool_note}\n{sel.summary()}\n{table.summary()}",
+    return (f"{day_note}{pool_note}\n{sel.summary()}\n{table.summary()}",
             f"{sel.for_prompt()}\n" + table.for_prompt(ledger=r.ledger, as_of=as_of, spot=spot), "")
 
 
@@ -2662,10 +2681,18 @@ def _review_stage(arts: dict):
 
 def _peer_date_gap_note(qday, peer_dates: dict) -> str:
     """同业行情只有当天价（Tiingo IEX 批量），本司按分析时点取当日收盘：分析时点早于今天时同业的报价日
-    全部晚于本司，逐只剔除。这时只说一句原因，不逐只列（终审 I3b，2026-11-17）。"""
-    if qday is None or not peer_dates or not all(d > qday for d in peer_dates.values()):
+    全部晚于本司，逐只剔除。这时只说一句原因，不逐只列（终审 I3b，2026-11-17）。
+
+    3 天容差（用户 2026-12-02）：只有全部同业都晚于本司超过 3 天才整节说明；早于本司（NVDA-1127：同业
+    11-25、本司 11-27）或晚 3 天以内都不算。"""
+    from ir_agent.periods_spot import QUOTE_WINDOW_DAYS
+
+    if qday is None or not peer_dates \
+            or not all((d - qday).days > QUOTE_WINDOW_DAYS for d in peer_dates.values()):
         return ""
-    return (f"分析时点 {qday.isoformat()} 早于同业行情日：同业只有当天行情（逐只取历史收盘超出免费额度），"
+    first = min(peer_dates.values())
+    return (f"本司报价日 {qday.isoformat()}，同业行情最早 {first.isoformat()}，相差 {(first - qday).days} 天，"
+            f"超过 {QUOTE_WINDOW_DAYS} 天的同一时点上限：同业只有当天行情（逐只取历史收盘超出免费额度），"
             "无法按分析时点比较 —— 可比与相对估值本轮缺位；在分析时点当天运行可恢复")
 
 

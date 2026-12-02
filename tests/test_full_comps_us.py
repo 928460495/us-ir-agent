@@ -97,11 +97,47 @@ def test_美股可比表PE用对齐后的TTM(r):
     assert row_led.get("market_cap", SPOT, as_of=AS_OF).value == D(500)
 
 
-def test_行情日与本司不同的同业不进可比(r):
-    r.peer_quotes["P3"] = Quote(price=D(1), as_of=date(2026, 10, 22), source="tiingo_iex", source_id="iex")
+def test_行情日与本司相差超过三天的同业不进可比(r):
+    r.peer_quotes["P3"] = Quote(price=D(1), as_of=QDAY - timedelta(days=4), source="tiingo_iex", source_id="iex")
     human, _p, _e = full._load_comps("AAPL", r, AS_OF, None)
     assert "P3" not in r.comps_codes
-    assert "P3" in human and "2026-10-22" in human
+    assert "P3" in human and "2026-10-19" in human and "相差 4 天" in human
+
+
+# ── 报价日 3 天容差（用户 2026-12-02）──────────────────────────────
+
+def test_报价日相差三天以内的同业保留(r):
+    r.peer_quotes["P3"] = Quote(price=D(1), as_of=QDAY - timedelta(days=3), source="tiingo_iex", source_id="iex")
+    human, _p, _e = full._load_comps("AAPL", r, AS_OF, None)
+    assert "P3" in r.comps_codes
+    assert "相差 3 天" in human and "3 天内视为同一时点" in human
+
+
+def test_报价日相同不写相差说明(r):
+    human, _p, _e = full._load_comps("AAPL", r, AS_OF, None)
+    assert "视为同一时点" not in human
+
+
+@pytest.mark.parametrize("gap,whole", [(2, False), (4, True)])
+def test_同业全部晚于本司超过三天才整节说明(gap, whole):
+    q = date(2026, 11, 25)
+    note = full._peer_date_gap_note(q, {"A": q + timedelta(days=gap), "B": q + timedelta(days=gap)})
+    assert bool(note) is whole
+    if whole:
+        assert "2026-11-25" in note and "4 天" in note and "3 天" in note
+
+
+def test_同业全部早于本司两天不整节说明():          # NVDA-1127 型：同业 11-25、本司 11-27
+    q = date(2026, 11, 27)
+    assert full._peer_date_gap_note(q, {"A": date(2026, 11, 25)}) == ""
+
+
+def test_可比全部被剔除时按原因计数_不说市值全部取不到(r):
+    for t in list(r.peer_quotes):
+        r.peer_quotes[t] = Quote(price=D(1), as_of=QDAY - timedelta(days=10), source="tiingo_iex", source_id="iex")
+    _h, _p, err = full._load_comps("AAPL", r, AS_OF, None)
+    assert "市值全部取不到" not in err
+    assert "报价日相差超过 3 天" in err
 
 
 def test_没有同业数据时说明原因_不碰A股():

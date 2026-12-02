@@ -70,7 +70,7 @@ def r():
     books["NOCAP"].facts = [f for f in books["NOCAP"].facts if f.key != "shares_outstanding"]
     q = lambda d=QDAY: Quote(price=D(40), as_of=d, source="tiingo_iex", source_id="iex")  # noqa: E731
     quotes = {t: q() for t in books}
-    quotes["STALE"] = q(date(2026, 10, 22))
+    quotes["STALE"] = q(date(2026, 10, 19))          # 比本司早 4 天：超过 3 天容差
     books["STALE"] = _book("STALE", AAPL_ENDS, ("2025FY",), {})
     peers = Peers(target="AAPL", target_name="Apple Inc.",
                   classification=UsClassification(code="AAPL", name="Apple Inc.", path="3571",
@@ -135,7 +135,7 @@ def test_剔除逐家说明_行情日不同写明日期_无对齐年报_无市�
     codes = {o.code for o in sample}
     assert {"STALE", "OLDFY", "NOCAP"}.isdisjoint(codes) and {"P0", "DELL"} <= codes
     text = "\n".join(notes)
-    assert "STALE" in text and "2026-10-22" in text
+    assert "STALE" in text and "2026-10-19" in text and "相差 4 天" in text
     assert any(n.startswith("OLDFY") and "对齐" in n for n in notes)
     assert any(n.startswith("NOCAP") and "封面" in n for n in notes)
     assert "IFRS 某：剔除" in notes
@@ -185,3 +185,11 @@ def test_美股样本每家都带现价供预期PE用(r, cons):
 
     _tgt, sample, *_ = gather_us(r, AS_OF, None)
     assert sample and all(o.price is not None for o in sample)
+
+
+def test_美股相对估值同业早两天保留(r, cons):
+    """报价日 3 天容差（用户 2026-12-02）：相差 ≤ 3 天视为同一时点。"""
+    from ir_agent.relval_data_us import gather_us
+    r.peer_quotes["STALE"] = Quote(price=D(40), as_of=date(2026, 10, 21), source="tiingo_iex", source_id="iex")
+    _t, sample, _c, _s, _p, _n = gather_us(r, AS_OF, None)
+    assert "STALE" in {o.code for o in sample}
