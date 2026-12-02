@@ -254,6 +254,8 @@ def read_inputs(path: str) -> dict:
                 mode = int(float(g("营业成本外推方式")))
             except KeyError:
                 mode = None
+            except (TypeError, ValueError):     # 行在、格被清空或改成非数值：照常重算，比对时报出
+                mode = "空或非数值"
             fy_cogs = q["fy_cogs"]
             if mode is None:
                 fy_cogs = sum(cur_c) + sum(prev_c[q["k"]:]) * (1 + q["g_cogs"]); calc = 0

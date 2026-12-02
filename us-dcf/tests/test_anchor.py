@@ -368,3 +368,15 @@ def test_建表时8K季度注明来源_未并入原因写在第三节末尾(tmp_
     a = load_workbook(_build(tmp_path, cal))["1_Assumptions"]
     texts = [str(a.cell(r, c).value) for r in range(1, a.max_row + 1) for c in (1, 6)]
     assert any("新闻稿去年同季列对不上" in t for t in texts)
+
+
+def test_美股方式行被清空时验算报出而不崩溃(tmp_path):
+    import us_verify as V
+    from openpyxl import load_workbook
+    path = _build(tmp_path, _cal_nv())
+    wb = load_workbook(path)
+    a = wb["1_Assumptions"]
+    a.cell(_rows(a)[US_MODE_LBL], 2).value = None
+    wb.save(path)
+    fails, _ = V.verify(path, quiet=True)
+    assert any("营业成本外推方式" in str(f) for f in fails), fails
