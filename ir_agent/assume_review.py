@@ -356,7 +356,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
                     ledger, body: str, as_of, code: str = "", decomps=None,
                     factor_data: dict | None = None, base_margin=None,
                     anchor: dict | None = None, balances=None, catalog: str = "",
-                    method_review=(), max_rounds: int = MAX_ROUNDS):
+                    method_review=(), max_rounds: int = MAX_ROUNDS, year_frame: str = ""):
     """填写 → 代码读数与计算（不驳回）→ 审核 → 汇总。返回 (AssumptionSet, ReviewResult,
     rounds)。
 
@@ -378,7 +378,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
     us = is_us(code) if code else False
     prompt = assume.build_prompt(judg, labels, context, brief=body, decomps=decomps,
                                  factor_data=factor_data, ledger_bases=ledger_bases, us=us,
-                                 anchor=anchor)
+                                 anchor=anchor, year_frame=year_frame)
     materials = prompt
     hay = "\n".join([body, *[getattr(fd, "source_excerpt", "") or ""
                              for fd in (factor_data or {}).values()]])

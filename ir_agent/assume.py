@@ -1093,6 +1093,51 @@ def anchor_rule_text(anchor: dict) -> str:
     return f"{head}，其余季度按去年同季 ×（1 + 年初至今同比）外推，营收与营业成本各用各的同比"
 
 
+YEAR_FRAME_TAIL = ("因子描述的是**全年相对上一全年**的变化。单季、环比、年初至今的数，要先换算成全年口径；"
+                   "最新季度的水平不是第 1 年的起点。")
+
+
+def _plain_label(lbl: str) -> str:
+    """「FY2026A」「2026E」→「FY2026」「2026」（实际 / 预测后缀不进说明）。"""
+    return re.sub(r"[AE]$", "", str(lbl or ""))
+
+
+def year_frame_note(cal: dict | None, *, us: bool) -> str:
+    """第 0 年、第 1 年是什么（#4，2026-12-02）：方法论撰写与审核、辩论②、阶段③ 共用一段。
+
+    NVDA-1127：方法论审核者建议「首年起点取最新季度 74.8%」，把季度水平当成了第 1 年的起点。
+    cal 缺失（阶段② 校准失败）时只给定义句，不带数值。锚定数值经 `anchor_from_cal` 与
+    `dcf.anchored_year1` 取得，不另算。"""
+    if not cal:
+        return ("第 0 年 = 基期全年（最近一份年报的全年）；第 1 年 = 基期之后的下一个全年，以此类推，"
+                "每年都是完整财年。\n" + YEAR_FRAME_TAIL)
+    per = cal.get("periods") or {}
+    annual, labels, proj = per.get("annual") or [], per.get("labels") or [], per.get("proj") or []
+    base = _plain_label(labels[len(annual) - 1]) if annual and len(labels) >= len(annual) else "基期"
+    y1 = _plain_label(proj[0]) if proj else "下一个财年"
+    rev = (cal.get("rev") or {}).get(annual[-1]) if annual else None
+    cogs = (cal.get("cogs") or {}).get(annual[-1]) if annual else None
+    vals = []
+    if rev:
+        vals.append(f"营收 {rev:,.0f} 百万美元" if us else f"营收 {rev:,.2f} 亿元")
+        if cogs is not None:
+            vals.append(f"毛利率 {1 - cogs / rev:.2%}")
+    line0 = (f"第 0 年 = 基期全年 {base}" + (f"（{'，'.join(vals)}）" if vals else "")
+             + f"；第 1 年 = {y1} 全年，以此类推，每年都是完整财年。")
+    anchor = anchor_from_cal(cal)
+    if anchor is not None:
+        g1, m1 = anchor_year1(anchor)["base"]
+        k = int(anchor.get("k") or 0)
+        qs = "Q1" + (f"–Q{k}" if k > 1 else "")
+        line1 = (f"{y1} 已公布 {qs}，第 1 年由代码按季度锚定（营收增速 {g1:.2%}、毛利率 {m1:.2%}，"
+                 "三档相同，你改不了）。")
+    elif cal.get("interim_skip"):
+        line1 = f"{y1} 已有季报，但本次不锚定（{cal['interim_skip']}），第 1 年按判断填写。"
+    else:
+        line1 = f"{y1} 还没有已公布的季度，第 1 年按判断填写。"
+    return "\n".join([line0, line1, YEAR_FRAME_TAIL])
+
+
 def anchor_row_note(anchor: dict | None) -> str:
     """两标量模式首年锚定行的说明。"""
     if not anchor:
@@ -2232,7 +2277,7 @@ def build_prompt(judg: dict, labels: list[str], context: str,
                  brief: str = "", decomps=None,
                  factor_data: dict | None = None,
                  ledger_bases: dict | None = None, us: bool = False,
-                 anchor: dict | None = None) -> str:
+                 anchor: dict | None = None, year_frame: str = "") -> str:
     g, gm = judg.get("g_stats") or (), judg.get("gm_stats") or ()
     hist = []
     if g:
@@ -2258,6 +2303,8 @@ def build_prompt(judg: dict, labels: list[str], context: str,
     head = head + "\n\n" + OJ.prompt_section("us" if us else "cn", judg)
     if anchor_y1_of(anchor) is not None:
         head = _anchor_prompt(anchor, decomposed=m is not None) + "\n\n" + head
+    if year_frame:
+        head = f"**年份口径**\n{year_frame}\n\n" + head
     return PROMPT.format(head=head, years=len(labels), labels="、".join(labels),
                          history="\n".join(hist) or "  （无）",
                          context=context, brief=brief or "（无）")
@@ -2270,7 +2317,7 @@ def decide(client, judg: dict, labels: list[str], context: str, *,
            decomps=None, factor_data: dict | None = None,
            base_margin: Decimal | None = None, anchor: dict | None = None,
            balances: list | None = None, catalog: str = "",
-           method_review=()) -> AssumptionSet:
+           method_review=(), year_frame: str = "") -> AssumptionSet:
     """AI 填判断项，AI 审核（子项目三，spec 2026-10-15）。
 
     `client` 是填写者，`judge` 是审核者（必须显式给 —— 两个角色）。流程见
@@ -2288,7 +2335,7 @@ def decide(client, judg: dict, labels: list[str], context: str, *,
         client, judge, judg=judg, labels=labels, context=context, ledger=ledger,
         body=body, as_of=as_of, code=code, decomps=decomps,
         factor_data=factor_data, base_margin=base_margin, anchor=anchor,
-        balances=balances, catalog=catalog, method_review=method_review)
+        balances=balances, catalog=catalog, method_review=method_review, year_frame=year_frame)
     a.judge_rounds = rounds
     return a
 

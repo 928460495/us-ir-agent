@@ -2428,8 +2428,22 @@ def _facts_digest(r) -> str:
         return ""
 
 
+def _year_frame(code: str, r, as_of: date) -> str:
+    """第 0 年 / 第 1 年口径（#4，2026-12-02），给阶段② 的方法论预研与辩论②。
+
+    与阶段③ 同一个校准函数、同一份数据（`dcf.calibrate_only`）；校准失败只给定义句，不中断预研。"""
+    from ir_agent import assume
+    from ir_agent.market import is_us
+
+    try:
+        cal = dcf.calibrate_only(code, as_of=as_of, ledger=r.ledger, **_dcf_kw(r))
+    except Exception:                                       # noqa: BLE001
+        cal = None
+    return assume.year_frame_note(cal, us=is_us(code))
+
+
 def _research_methodology(code: str, r, out: Path, client, *, judge,
-                          md: dict | None = None, stance_note: str = ""):
+                          md: dict | None = None, stance_note: str = "", year_frame: str = ""):
     """方法论预研 —— **就多空争执的这几点，这家公司该怎么分解**。
 
     **它现在排在辩论① 之后，手里有全部证据与多空结论。** 旧位置排在所有
@@ -2484,7 +2498,8 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
             f"【{k}】\n{v}" for k, v in (md or {}).items()
             if k in ("宏观定性", "战略", "产业链") and v),
         stance_note=stance_note,
-        available_keys=_ledger_keys(r))
+        available_keys=_ledger_keys(r),
+        year_frame=year_frame)
     try:
         # 提出者联网（`client`）；审核者不联网（`judge`）。审核者看到的「与提出
         # 者相同的资料」就是提出者的提示词本身。
@@ -3436,10 +3451,12 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     # ── 方法论预研：现在能看到全部证据与多空结论 ────────────────
     # `stance_note=sa.summary()` 是「辩论① 排在预研之前」唯一的兑现处 ——
     # 不传它，辩论① 的结论就到不了预研，流程图上它在那儿而数据流上它不在。
+    # 第 0 年 / 第 1 年口径（#4）：方法论撰写与审核、辩论② 同一段
+    frame = _year_frame(code, r, as_of)
     try:
         meth, merr = _research_methodology(code, r, out, research_client,
                                            judge=client, md=md,
-                                           stance_note=sa.summary())
+                                           stance_note=sa.summary(), year_frame=frame)
     except MethodologyStop as e:
         o = _stop_for_methodology(code, r, as_of, out, arts, skipped, client,
                                   str(e))
@@ -3470,7 +3487,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
                        ctx + "\n\n【因子采集】\n" + _factor_ctx(factor_data, us=_is_us_run(r)),
                        cat, r, as_of, accept_manual, verified_by, skipped,
                        refresh=refresh_stance,
-                       brief=stance.factor_brief(meth), units=stance.units_of(meth))
+                       brief=stance.factor_brief(meth, year_frame=frame), units=stance.units_of(meth))
     if sb is None:
         o = _stop_for_manual(code, r, as_of, out, arts, skipped, client,
                              round_="B")
@@ -3696,7 +3713,9 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
                           # 辩论② 的平衡三元组：作为事实交审核者 [平衡点]。
                           balances=balances, catalog=catalog,
                           # 预研阶段审核者的提醒/待采集（子项目二决定 7）。
-                          method_review=list(method_review or []))
+                          method_review=list(method_review or []),
+                          # 第 0 年 / 第 1 年口径（#4），与阶段② 同一段
+                          year_frame=assume.year_frame_note(cal, us=_is_us_run(r)))
     except assume_review.ReviewStop as e:
         return _stop_for_assume_review(out, arts, e, code=code)
     except ClaudeCliError as e:

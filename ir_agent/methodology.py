@@ -537,13 +537,16 @@ def research(client, industry: str, code: str,
 def build_prompt(industry: str, code: str, *, facts: str = "",
                  corpus_note: str = "", qualitative: str = "",
                  stance_note: str = "",
-                 available_keys: tuple[str, ...] = ()) -> str:
+                 available_keys: tuple[str, ...] = (), year_frame: str = "") -> str:
     """预研提示词。提出者用它；审核者看的「与提出者相同的资料」也是这一份
     （`methodology_review`，spec 2026-10-14 子项目二 二）。
 
     **新输入全部可选，不传就退回行业级预研**（两标量降级路径要走它）。
     """
     blocks = []
+    if year_frame:
+        # 第 0 年 / 第 1 年的口径（#4）：审核者看的就是这份提示词，一并覆盖
+        blocks.append(f"【年份口径】\n{year_frame}")
     if facts:
         blocks.append(f"【可用事实】\n{facts}")
     if corpus_note:
