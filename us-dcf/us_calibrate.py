@@ -73,6 +73,31 @@ def _fade(g0: float, g_term: float, n: int, fade_n: int | None = None) -> list[f
 G_RANGE = (-0.75, 2.0)   # 年初至今同比的合理范围（用户决定，2026-10-19）
 
 
+ONE_OFF_PP = 0.05   # 去年同季一次性项目的识别阈值（毛利率相差 5 个百分点，2026-12-02）
+
+
+def _gm(rev, cogs):
+    return 1 - sum(cogs) / sum(rev)
+
+
+def one_off_quarters(prev_rev, prev_cogs, cur_rev, cur_cogs) -> list[dict]:
+    """去年参与年初至今同比的季度（第 1..k 季）里，哪些有一次性项目。两条同时成立才算：
+
+    - 该季毛利率与去年其余三季合计毛利率相差超过 `ONE_OFF_PP`；
+    - 该季毛利率与本年同季毛利率也相差超过 `ONE_OFF_PP` —— 强季节性公司本年同季会同样偏离，不算。
+
+    NVDA 2026-11：去年 Q1（截至 2025-04-27）毛利率 60.5%，其余三季 73.8%，本年 Q1 74.9%。按营业成本
+    同比外推，Q3、Q4 毛利率被推到 80%、81%，全年锚定 78.27%，已公布季度只有 74.9%～75.0%。"""
+    out = []
+    for j in range(len(cur_rev)):
+        gm = 1 - prev_cogs[j] / prev_rev[j]
+        rest = _gm([x for i, x in enumerate(prev_rev) if i != j], [x for i, x in enumerate(prev_cogs) if i != j])
+        cur = 1 - cur_cogs[j] / cur_rev[j]
+        if abs(gm - rest) > ONE_OFF_PP and abs(gm - cur) > ONE_OFF_PP:
+            out.append(dict(q=j + 1, gm=gm, rest_gm=rest, cur_gm=cur))
+    return out
+
+
 def quarterly_estimate(prev_rev, prev_cogs, cur_rev, cur_cogs) -> tuple[dict | None, str]:
     """首个预测年按季度估算。返回 (估算, 不锚定的原因)；能估算时原因为空串。
 
@@ -82,7 +107,10 @@ def quarterly_estimate(prev_rev, prev_cogs, cur_rev, cur_cogs) -> tuple[dict | N
     - 已公布的季度用实际；
     - 未公布的季度 = 去年同季 × (1 + 本年已公布季度的年初至今同比)，营收与营业
       成本**各用各的同比**（保留各自的季节性）；
-    - 首年三档相同：它是实际 + 机械外推，不是判断，情景分化从第 2 年开始。
+    - 首年三档相同：它是实际 + 机械外推，不是判断，情景分化从第 2 年开始；
+    - **去年同季有一次性项目**（`one_off_quarters`，2026-12-02）：营收照旧按同比外推，未公布季度的
+      营业成本改为「该季估算营收 ×（1 − 本年已公布季度合计毛利率）」—— 去年同季的减值、核销会让成本
+      同比失真（NVDA 2026-11：锚定 78.27%，改后 74.96%）。`cogs_mode` 记 "yoy" / "ytd_gm"。
 
     取代此前的「已披露 ÷ 近几年同期占比（最小/均值/最大）」三档锚定（2026-10-18，
     用户决定）。旧规则对周期股失灵：牧原股份近 4 年上半年占比 0.355～0.530，用
@@ -119,9 +147,15 @@ def quarterly_estimate(prev_rev, prev_cogs, cur_rev, cur_cogs) -> tuple[dict | N
             return None, (f"{item}年初至今同比 {g:+.1%} 超出 {lo:.0%}～+{hi:.0%} 的合理范围"
                           "（去年同季基数过小或数据异常）")
     est_rev = list(cur_rev) + [x * (1 + g_rev) for x in prev_rev[k:]]
-    est_cogs = list(cur_cogs) + [x * (1 + g_cogs) for x in prev_cogs[k:]]
+    one_off = one_off_quarters(prev_rev, prev_cogs, cur_rev, cur_cogs)
+    gm_ytd = _gm(cur_rev, cur_cogs)
+    if one_off:
+        est_cogs = list(cur_cogs) + [r * (1 - gm_ytd) for r in est_rev[k:]]
+    else:
+        est_cogs = list(cur_cogs) + [x * (1 + g_cogs) for x in prev_cogs[k:]]
     return dict(k=k, g_rev=g_rev, g_cogs=g_cogs, est_rev=est_rev, est_cogs=est_cogs,
-                fy_rev=sum(est_rev), fy_cogs=sum(est_cogs)), ""
+                fy_rev=sum(est_rev), fy_cogs=sum(est_cogs),
+                cogs_mode="ytd_gm" if one_off else "yoy", one_off=one_off, gm_ytd=gm_ytd), ""
 
 
 
@@ -142,7 +176,8 @@ def anchor_interim(itm: dict | None, enabled: bool = True) -> tuple[dict | None,
     qe, why = quarterly_estimate(itm["q_prev_rev"], itm["q_prev_cogs"], itm["q_cur_rev"], itm["q_cur_cogs"])
     if not qe:
         return {**itm, "fy_rev": None, "fy_cogs": None}, why
-    return {**itm, **{k: qe[k] for k in ("k", "g_rev", "g_cogs", "est_rev", "est_cogs", "fy_rev", "fy_cogs")}}, None
+    return {**itm, **{k: qe[k] for k in ("k", "g_rev", "g_cogs", "est_rev", "est_cogs", "fy_rev", "fy_cogs",
+                                     "cogs_mode", "one_off", "gm_ytd")}}, None
 
 
 # 历史取几年（与预测年数解耦）。预测期改 10 年后曾用同一个 nyears 取历史 —— PLTR 2020 年才上市，要 2018 年
