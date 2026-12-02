@@ -203,3 +203,66 @@ def test_中期块带上外推方式与一次性项目():
     out, why = C.anchor_interim(itm)
     assert why is None and out["cogs_mode"] == "ytd_gm" and out["one_off"][0]["q"] == 1
     assert out["gm_ytd"] == pytest.approx(0.749561, abs=1e-6)
+
+
+# ---- #2a（2026-12-02）：工作簿方式行 + IF 公式 + 验算独立识别 ----
+US_MODE_LBL = "营业成本外推方式（0=按年初至今同比 1=按本年已公布季度毛利率）"
+
+
+def _cal_nv():
+    from conftest import load_cal
+    cal = load_cal()
+    it = cal["interim"]
+    it.update(q_prev_rev=NV["pr"], q_prev_cogs=NV["pc"], q_cur_rev=NV["cr"], q_cur_cogs=NV["cc"])
+    out, why = C.anchor_interim(it)
+    assert why is None and out["cogs_mode"] == "ytd_gm"
+    cal["interim"] = out
+    return cal
+
+
+def _rows(ws):
+    return {str(ws.cell(r, 1).value).strip(): r for r in range(1, ws.max_row + 1) if ws.cell(r, 1).value}
+
+
+def test_美股一次性项目时工作簿按方式行用IF公式且独立重算一致(tmp_path):
+    import us_verify as V
+    from openpyxl import load_workbook
+    path = _build(tmp_path, _cal_nv())
+    a = load_workbook(path)["1_Assumptions"]
+    m = _rows(a)
+    assert a.cell(m[US_MODE_LBL], 2).value == 1
+    assert "一次性项目" in str(a.cell(m[US_MODE_LBL], 6).value)
+    f = str(a.cell(m["→ 隐含全年营业成本"], 2).value)
+    assert "IF(" in f and f"B{m[US_MODE_LBL]}=1" in f, f
+    it = V.read_inputs(path)["it"]
+    assert it["cogs_mode"] == 1
+    assert 1 - it["fy_cogs"] / it["fy_rev"] == pytest.approx(0.749561, abs=1e-6)
+    fails, _ = V.verify(path, quiet=True)
+    assert fails == []
+
+
+def test_美股方式行与独立重算不一致时验算报出(tmp_path):
+    import us_verify as V
+    from openpyxl import load_workbook
+    path = _build(tmp_path, _cal_nv())
+    wb = load_workbook(path)
+    a = wb["1_Assumptions"]
+    a.cell(_rows(a)[US_MODE_LBL], 2).value = 0
+    wb.save(path)
+    fails, _ = V.verify(path, quiet=True)
+    assert any("营业成本外推方式" in str(f) for f in fails), fails
+
+
+def test_美股旧工作簿没有方式行时按同比验算不报错(tmp_path):
+    import us_verify as V
+    from openpyxl import load_workbook
+    from conftest import load_cal
+    cal = load_cal()
+    path = _build(tmp_path, cal)
+    wb = load_workbook(path)
+    a = wb["1_Assumptions"]
+    a.cell(_rows(a)[US_MODE_LBL], 1).value = None
+    wb.save(path)
+    it = V.read_inputs(path)["it"]
+    assert it["cogs_mode"] == 0
+    assert it["fy_cogs"] == pytest.approx(cal["interim"]["fy_cogs"], rel=1e-9)

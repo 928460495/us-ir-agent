@@ -162,6 +162,16 @@ def quarterly_estimate(prev_rev, prev_cogs, cur_rev, cur_cogs) -> tuple[dict | N
 ANCHOR_OFF_REASON = "上游关闭首年锚定：ir-agent 美股版首年直接用判断项（用户 2026-10-27 决定）"
 
 
+def cogs_mode_note(it: dict) -> str:
+    """工作簿「营业成本外推方式」行的 F 列说明（建表与 agent 说明共用一个口径）。"""
+    one_off = it.get("one_off") or []
+    if not one_off:
+        return "按年初至今同比（去年参与同比的季度里没有偏离 5 个百分点以上的一次性项目）"
+    why = "；".join(f"去年第 {o['q']} 季毛利率 {o['gm']:.2%}，其余三季 {o['rest_gm']:.2%}，"
+                   f"本年同季 {o['cur_gm']:.2%}，判为一次性项目" for o in one_off)
+    return f"{why}：未公布季度营业成本 = 营收 ×（1 − 本年已公布季度毛利率 {it['gm_ytd']:.2%}）"
+
+
 def anchor_interim(itm: dict | None, enabled: bool = True) -> tuple[dict | None, str | None]:
     """中期块 → (带首年估算的中期块, 不锚定的原因)。不锚定时 fy_rev / fy_cogs 为 None。
 

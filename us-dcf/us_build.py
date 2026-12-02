@@ -432,6 +432,15 @@ def build(cal: dict, path: str) -> dict:
         ws.cell(r, 6, "1 时首个预测年营收与毛利率取下方估算，忽略上方该年的判断项（三档相同：首年是实际 + 机械外推）"
                 ).font = Font(size=9, color=GREY)
         IT_ROWS[SW_LBL] = r; r += 1
+        # #2a（2026-12-02）：去年参与同比的季度有一次性项目时，未公布季度营业成本改按本年已公布季度
+        # 毛利率外推（识别规则见 us_calibrate.one_off_quarters，与 A 股同一规则）。
+        from us_calibrate import cogs_mode_note
+        MODE_LBL = "营业成本外推方式（0=按年初至今同比 1=按本年已公布季度毛利率）"
+        ws.cell(r, 1, MODE_LBL).font = Font(size=10); ws.cell(r, 1).border = BX
+        cc = ws.cell(r, 2, 1 if IT.get("cogs_mode") == "ytd_gm" else 0)
+        cc.font = F_IN; cc.number_format = "0"
+        ws.cell(r, 6, cogs_mode_note(IT)).font = Font(size=9, color=RED if IT.get("one_off") else GREY)
+        IT_ROWS[MODE_LBL] = MR = r; r += 1
 
         def qrow(lbl, v, note=""):
             nonlocal r
@@ -458,8 +467,13 @@ def build(cal: dict, path: str) -> dict:
         for tag, name in (("rev", "营业收入"), ("cogs", "营业成本")):
             cur, prev = P[f"cur_{tag}"], P[f"prev_{tag}"]
             ws.cell(r, 1, f"→ 隐含全年{name}").font = Font(bold=True, size=10)
-            c = ws.cell(r, 2, f"=({'+'.join(f'B{x}' for x in cur)})"
-                              f"+({'+'.join(f'B{x}' for x in prev[k:])})*(1+B{IT_ROWS[f'yoy_{tag}']})")
+            yoy = f"({'+'.join(f'B{x}' for x in prev[k:])})*(1+B{IT_ROWS[f'yoy_{tag}']})"
+            if tag == "cogs":
+                # 外推方式=1：未公布部分 = (隐含全年营收 − 已公布营收) × 已公布成本 ÷ 已公布营收
+                cs = "+".join(f"B{x}" for x in cur)
+                rs = "+".join(f"B{x}" for x in P["cur_rev"])
+                yoy = f"IF(B{MR}=1,(B{IT_ROWS['fy_rev']}-({rs}))*({cs})/({rs}),{yoy})"
+            c = ws.cell(r, 2, f"=({'+'.join(f'B{x}' for x in cur)})+{yoy}")
             c.font = Font(bold=True, size=10); c.number_format = NUM
             IT_ROWS[f"fy_{tag}"] = r; r += 1
         if IT.get("implied_fy"):

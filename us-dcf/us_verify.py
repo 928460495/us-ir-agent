@@ -247,8 +247,19 @@ def read_inputs(path: str) -> dict:
         prev_r, prev_c = quarters("去年", "营业收入", 4), quarters("去年", "营业成本", 4)
         q, _why = quarterly_estimate(prev_r, prev_c, cur_r, cur_c)
         if q:
+            # #2a（2026-12-02）：营业成本外推方式。读不到方式行 = 之前生成的工作簿（当时只有同比外推），
+            # 按同比重算；读得到就用重算结果，并与格子比对（verify 报不一致）。
+            calc = 1 if q["cogs_mode"] == "ytd_gm" else 0
+            try:
+                mode = int(float(g("营业成本外推方式")))
+            except KeyError:
+                mode = None
+            fy_cogs = q["fy_cogs"]
+            if mode is None:
+                fy_cogs = sum(cur_c) + sum(prev_c[q["k"]:]) * (1 + q["g_cogs"]); calc = 0
             it = dict(sw=sw, k=q["k"], rev=sum(cur_r), cogs=sum(cur_c),
-                      fy_rev=q["fy_rev"], fy_cogs=q["fy_cogs"])
+                      fy_rev=q["fy_rev"], fy_cogs=fy_cogs,
+                      cogs_mode=calc if mode is None else mode, cogs_mode_calc=calc)
     inp = dict(hdr=hdr, nh=nh, ny=ny, nj=nj, o=o, gen=gen, dcf=dcf, fin=fin, dg=dg, dm=dm, it=it,
                judged=judged, steady=st)
     # 生效路径（展示与兼容旧调用方用）。重算一律经 expand_paths —— 改永续 g 时过渡期跟着变
@@ -426,6 +437,11 @@ def verify(path: str, quiet: bool = False):
         fails.append(("列头", "不完整", hdr, None))
     if not all(str(h).endswith("E") for h in hdr[nh:]):
         fails.append(("预测列头", hdr[nh:], "应全部以 E 结尾", None))
+    _it = inp.get("it") or {}
+    if "cogs_mode_calc" in _it and _it["cogs_mode"] != _it["cogs_mode_calc"]:
+        fails.append(("营业成本外推方式",
+                      f"「营业成本外推方式」格为 {_it['cogs_mode']}，按季度数据重算应为 {_it['cogs_mode_calc']}",
+                      _it["cogs_mode"], _it["cogs_mode_calc"]))
     sol = formulas.ExcelModel().loads(path).finish().calculate()
     bn = os.path.basename(path)
 
