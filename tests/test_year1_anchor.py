@@ -146,7 +146,7 @@ def test_分解首年拆解在半个百分点内不记问题():
 def test_方法论预研提示词写明首年锚定规则与方法():
     from ir_agent import methodology
     p = methodology.build_prompt("电子-元件-印制电路板", "600183")
-    for k in ("首年锚定", "已公布季度用实际", "年初至今同比", "三档相同", "拆解"):
+    for k in ("首年锚定", "已公布季度用实际", "年初至今同比", "三档相同", "锚定说明", "一次性项目"):
         assert k in p, k
 
 
@@ -157,7 +157,7 @@ def _judg():
 def test_判断项提示词给出本公司锚定结果():
     _, ds = _two_year_set()
     p = assume.build_prompt(_judg(), ["2026E", "2027E"], "ctx", decomps=ds, anchor=_anchor_600183())
-    assert "50.05%" in p and "31.27%" in p and "解释锚定值" in p and "Q1–Q2" in p
+    assert "50.05%" in p and "31.27%" in p and "锚定说明" in p and "Q1–Q2" in p
     p2 = assume.build_prompt(_judg(), ["2026E", "2027E"], "ctx", decomps=None, anchor=_anchor_600183())
     assert "不用填" in p2
     p0 = assume.build_prompt(_judg(), ["2026E", "2027E"], "ctx", decomps=ds, anchor=None)
@@ -405,3 +405,55 @@ def test_越界疑点与外推方式进研报附录():
     assert "超出已公布与可比季度的范围" in md and "年初至今同比" in line
     assert "78.27%" not in line                       # 进提示词的那句不带数字
 
+
+
+# ---- #3（2026-12-02）：首年因子按真实判断填，对不上锚定值时写锚定说明，不凑数 ----
+def test_分解模式锚定提示要求不凑数并写锚定说明():
+    p = assume._anchor_prompt(_anchor_600183(), decomposed=True)
+    assert "不要扭曲因子去凑" in p and "锚定说明:" in p and "真实判断" in p
+    assert "能解释锚定值" not in p
+
+
+@pytest.mark.parametrize("colon", [":", "："])
+def test_解析锚定说明行(colon):
+    got = assume.anchor_explain_of(f"假设: x\n锚定说明{colon} 去年 Q1 有存货减值，锚定偏高\n其他")
+    assert got == "去年 Q1 有存货减值，锚定偏高"
+
+
+def test_首年合成对不上时问题文字带上填写者说明():
+    a, _ = _explaining_set(1.0)
+    a.anchor_y1 = assume.anchor_y1_of(_anchor_600183())
+    a.anchor_explain = "去年 Q1 有存货减值，锚定偏高"
+    out = assume._anchor_split_problems(a, D("0.2647"))
+    assert out and "填写者说明：去年 Q1 有存货减值" in out[0]
+
+
+def test_没写说明时问题文字写明没有说明():
+    a, _ = _explaining_set(1.0)
+    a.anchor_y1 = assume.anchor_y1_of(_anchor_600183())
+    out = assume._anchor_split_problems(a, D("0.2647"))
+    assert out and "填写者没有说明差在哪" in out[0]
+
+
+def test_锚定说明随清单落盘读回_旧JSON缺键按空串():
+    a, _ = _two_year_set()
+    a.anchor_explain = "说明甲"
+    d = assume.to_json(a)
+    assert d["anchor_explain"] == "说明甲"
+    back, _ = assume.from_json(d)
+    assert back.anchor_explain == "说明甲"
+    d.pop("anchor_explain")
+    assert assume.from_json(d)[0].anchor_explain == ""
+
+
+def test_parse读出锚定说明且该行不干扰因子解析():
+    _, ds = _two_year_set()
+    rows = {"产能": ("1%", "5%", "9%"), "单价": ("0%", "1%", "2%"), "价差": ("0", "0.5", "1"),
+            "稼动率摊薄": ("-0.2", "0.2", "0.5")}
+    body = "\n".join(f"假设: {k} | 第{y}年 | {lo} | {mid} | {hi} | 理由 「依据原文」"
+                     for y in (1, 2) for k, (lo, mid, hi) in rows.items())
+    plain = assume.parse(body, 2, decomps=ds)
+    a = assume.parse(body + "\n锚定说明：去年 Q1 有存货减值，锚定偏高", 2, decomps=ds)
+    assert a.anchor_explain == "去年 Q1 有存货减值，锚定偏高"
+    assert [(r.factor_key, r.year, r.base) for r in a.rows] == [(r.factor_key, r.year, r.base) for r in plain.rows]
+    assert a.read_notes == plain.read_notes

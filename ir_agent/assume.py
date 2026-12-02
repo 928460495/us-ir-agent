@@ -253,6 +253,8 @@ def to_json(a: "AssumptionSet", **extra) -> dict:
             k: {"value": str(v.value), "bases": [b.to_dict() for b in v.bases],
                 "note": v.note, "source": v.source}
             for k, v in a.base_values.items()}
+    if a.anchor_explain:
+        out["anchor_explain"] = a.anchor_explain       # 可选键，schema 版本不变
     return out
 
 
@@ -321,6 +323,7 @@ def from_json(d: dict, code: str = "") -> tuple["AssumptionSet", list[str]]:
         a.market = d["market"]
         a.opex_rows = [OJ.row_from_dict(x, edits) for x in d.get("opex_rows") or []]
         a.steady_rows = [OJ.row_from_dict(x, edits) for x in d.get("steady_rows") or []]
+    a.anchor_explain = str(d.get("anchor_explain") or "")
     return a, edits
 
 
@@ -390,6 +393,9 @@ class AssumptionSet:
     # 非空：三档首年一律取它，清单、审核事实、judg 与模型同一个数。派生量，不进 JSON ——
     # 第③步由 check() 按 anchor 算，第④步由 apply_to 按当时的 cal 再算（同源 anchored_year1）。
     anchor_y1: tuple | None = None
+    # 分解模式：首年因子按真实判断填，合成与锚定值对不上时填写者写的「锚定说明」（#3，2026-12-02）。
+    # 代码把偏差连同这句交审核者，不要求因子凑出锚定值。
+    anchor_explain: str = ""
 
     def _m(self) -> FormulaModel | None:
         if self.model is None and self.decomps:
@@ -810,6 +816,8 @@ def parse(text: str, years: int,
     """
     from ir_agent import opex_judg as OJ
 
+    explain = anchor_explain_of(text)
+    text = "\n".join(x for x in text.splitlines() if not _ANCHOR_EXPLAIN_RE.match(x))
     market = "us" if us else "cn"
     rest, mine = OJ.split_lines(text, market)
     a = (_parse_scalar(rest, years) if not decomps
@@ -817,7 +825,20 @@ def parse(text: str, years: int,
     a.market = market
     a.opex_rows, a.steady_rows, notes = OJ.parse(mine, market, min(years, OJ.JUDGED_YEARS))
     a.read_notes += notes
+    a.anchor_explain = explain
     return a
+
+
+_ANCHOR_EXPLAIN_RE = re.compile(r"^\s*锚定说明\s*[:：]\s*(.*?)\s*$")
+
+
+def anchor_explain_of(text: str) -> str:
+    """模型输出里「锚定说明: …」那一行（半角、全角冒号都认）；没有就空串。"""
+    for line in (text or "").splitlines():
+        m = _ANCHOR_EXPLAIN_RE.match(line)
+        if m and m.group(1):
+            return m.group(1)
+    return ""
 
 
 def _shown(raw: str) -> str:
@@ -1935,8 +1956,10 @@ def _anchor_split_problems(a: AssumptionSet, base_margin: Decimal) -> list[str]:
         if not g or not m:
             continue
         if abs(g[0] - g1) > ANCHOR_TOL or abs(m[0] - m1) > ANCHOR_TOL:
+            why = (f"填写者说明：{a.anchor_explain}" if a.anchor_explain
+                   else "填写者没有说明差在哪（首年因子应按真实判断填，对不上时另起一行写锚定说明）")
             out.append(f"首年拆解（{c.value}）合成营收增速 {g[0]:.2%}、毛利率 {m[0]:.2%}，与锚定值 "
-                       f"{g1:.2%}、{m1:.2%} 相差超过 {ANCHOR_TOL:.1%} —— 拆解解释不了锚定值")
+                       f"{g1:.2%}、{m1:.2%} 相差超过 {ANCHOR_TOL:.1%} —— 拆解解释不了锚定值；{why}")
     return out
 
 
@@ -2196,9 +2219,9 @@ def _anchor_prompt(anchor: dict, *, decomposed: bool) -> str:
              f"本公司首年锚定结果：营收增速 {g1:.2%}、毛利率 {m1:.2%}（年初至今同比：营收 "
              f"{float(anchor.get('g_rev') or 0):+.2%}、营业成本 {float(anchor.get('g_cogs') or 0):+.2%}）。"]
     if decomposed:
-        lines.append("第 1 年各因子填一组**能解释锚定值**的拆解，三档相同：由你判断首年增长来自量、价"
-                     "还是成本，这是首年唯一要判断的地方。代码按公式合成，与锚定值相差超过 "
-                     f"{ANCHOR_TOL:.1%} 会交审核者指出。")
+        lines.append("第 1 年各因子按你对这一年的真实判断填，三档相同。代码按公式合成后与锚定值相差超过 "
+                     f"{ANCHOR_TOL:.1%} 时，**不要扭曲因子去凑**：另起一行写 `锚定说明: <差在哪、为什么>`，"
+                     "代码会把偏差连同你的说明交审核者。")
     else:
         lines.append("第 1 年的营收增速、毛利率不用填，代码写入锚定值。")
     lines.append("第 2 年起照常判断（三档严格拉开）；「三档严格拉开」的要求不适用于第 1 年。")
