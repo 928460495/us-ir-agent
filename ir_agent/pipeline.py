@@ -551,7 +551,7 @@ def _run_us(code: str, year: int, as_of: date, snapshot_dir: Path | str,
         warnings.append("分部收入：XBRL 实例里没有按产品 / 经营分部 / 地区拆分的营收")
     warnings += [f"分部收入：{n}" for n in dim_notes]
 
-    # 3) 行情。FMP 为主、Tiingo 兜底；市值 = 收盘价 × EDGAR 在外股数。
+    # 3) 行情。FMP 为主、Tiingo 兜底；市值 = 收盘价 × EDGAR 在外股数。同一分析时点只取一次（见下）。
     shares, shares_why = _latest_shares(led, as_of)
     quote_notes: list[str] = []
 
@@ -568,9 +568,13 @@ def _run_us(code: str, year: int, as_of: date, snapshot_dir: Path | str,
             return facts
         return _f
 
+    # 本司行情按分析时点存档、各阶段回放（用户 2026-12-02 选方案 1）：与同业缓存同一时刻，各道门同一价格
+    cache_note = us_quotes.company_quote_cache_note(ticker, as_of, store)
     quote_res = resolve.resolve([(name, _src(fetch))
-                                 for name, fetch in us_quotes.quote_sources(ticker, as_of)],
+                                 for name, fetch in us_quotes.quote_sources_cached(ticker, as_of, store)],
                                 cross_check=cross_check)
+    if cache_note:
+        warnings.append(cache_note)
     for f in quote_res.facts:
         led.put(f)
     warnings += quote_notes

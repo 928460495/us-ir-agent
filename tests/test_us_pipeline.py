@@ -212,3 +212,21 @@ def test_full把美股上下文交给估值层_A股不传(fake_all, tmp_path):
     kw = full._dcf_kw(r)
     assert kw["us_ctx"]["store"] is r.store and kw["us_ctx"]["fye"] == "0927"
     assert full._dcf_kw(SimpleNamespace(code="600183")) == {}
+
+
+def test_同一分析时点重跑时本司行情回放存档_不随行情变动(fake_all, monkeypatch, tmp_path):
+    """用户 2026-12-02 选方案 1：本司行情与同业一样按分析时点存档，各阶段用同一价格。"""
+    r1 = pipeline.run("AAPL", 2025, AS_OF, snapshot_dir=tmp_path)
+    cap1 = r1.ledger.get("market_cap", "2025-11-12", as_of=AS_OF).value
+
+    def moved(url, params=None, timeout=None, headers=None):
+        if "tiingo" in url:
+            return R([{"date": "2025-11-14T00:00:00+00:00", "close": 300.0}])
+        if url.endswith("/quote"):
+            return R([{**FMP_QUOTE[0], "price": 300.0}])
+        return _route(url, params=params, timeout=timeout, headers=headers)
+    monkeypatch.setattr(edgar.requests, "get", moved)
+    r2 = pipeline.run("AAPL", 2025, AS_OF, snapshot_dir=tmp_path)
+    assert r2.ledger.get("market_cap", "2025-11-12", as_of=AS_OF).value == cap1
+    assert any("本司行情读回分析时点 2025-11-15 首次取数时的存档" in w for w in r2.warnings)
+    assert not any("首次取数时的存档" in w for w in r1.warnings)

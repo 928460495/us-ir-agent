@@ -203,6 +203,77 @@ def fetch_peer_quotes_cached(tickers: list[str], store, as_of: date) -> tuple[di
     return {t: cached[t] for t in want if t in cached}, notes
 
 
+def _company_cache_path(store, ticker: str, as_of: date):
+    from pathlib import Path
+    return Path(store.root) / "_cache" / f"company_quote_{normalize_ticker(ticker)}_{as_of.isoformat()}.json"
+
+
+def _read_company_cache(store, ticker: str, as_of: date) -> dict[str, Quote]:
+    """读本司行情存档。读不到、解析不了、或有报价日晚于分析时点的 —— 一律当作没有存档。"""
+    import json
+
+    p = _company_cache_path(store, ticker, as_of)
+    if not p.exists():
+        return {}
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        out = {n: Quote(price=Decimal(v["price"]), as_of=date.fromisoformat(v["as_of"]),
+                        source=v["source"], source_id=v.get("source_id", ""),
+                        market_cap=Decimal(v["market_cap"]) if v.get("market_cap") is not None else None)
+               for n, v in raw.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
+        return {}
+    if not out or any(q.as_of > as_of for q in out.values()):
+        return {}
+    return out
+
+
+def _write_company_cache(store, ticker: str, as_of: date, got: dict[str, Quote]) -> None:
+    import json
+
+    p = _company_cache_path(store, ticker, as_of)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({n: {"price": str(q.price), "as_of": q.as_of.isoformat(), "source": q.source,
+                                 "source_id": q.source_id,
+                                 "market_cap": str(q.market_cap) if q.market_cap is not None else None}
+                             for n, q in got.items()}, ensure_ascii=False), encoding="utf-8")
+
+
+def quote_sources_cached(ticker: str, as_of: date, store, today: date | None = None):
+    """本司行情按分析时点存档、各阶段回放（用户 2026-12-02 选方案 1）。
+
+    同业行情只在第一次取数时（通常是第①步）按分析时点缓存（`fetch_peer_quotes_cached`），本司此前每个阶段
+    都重新取：NVDA-1127 三道门看到 149.30、147.33、150.49 三个价，跨过一个美股交易日同业就全被剔除。
+    现在本司也在第一次取数时存档，之后**按存档里的来源与顺序**回放、不联网 —— 不随「今天」改走别的来源，
+    交叉核对的结果也与第一次相同。取失败的来源不存，回放时就没有它。
+
+    返回形状与 `quote_sources` 相同，可以直接交给 `resolve.resolve`。"""
+    cached = _read_company_cache(store, ticker, as_of)
+    if cached:
+        return [(n, (lambda q: (lambda t, st: q))(q)) for n, q in cached.items()]
+
+    got: dict[str, Quote] = {}
+
+    def wrap(name, fetch):
+        def f(t, st):
+            q = fetch(t, st)                 # 失败照常抛错，不写存档
+            got[name] = q
+            _write_company_cache(store, ticker, as_of, got)
+            return q
+        return f
+    return [(n, wrap(n, fetch)) for n, fetch in quote_sources(ticker, as_of, today)]
+
+
+def company_quote_cache_note(ticker: str, as_of: date, store) -> str:
+    """有可用存档时的说明（调用方在取价**之前**问：有存档就是回放）。没有存档返回空串。"""
+    cached = _read_company_cache(store, ticker, as_of)
+    if not cached:
+        return ""
+    day = max(q.as_of for q in cached.values())
+    return (f"本司行情读回分析时点 {as_of.isoformat()} 首次取数时的存档（报价日 {day.isoformat()}，"
+            "各阶段用同一价格）")
+
+
 def latest_shares(facts: Iterable[Fact], as_of: date) -> tuple[Fact | None, str]:
     """时点内可见的最新一期在外股数（封面数），以及取不到时的原因。
 
