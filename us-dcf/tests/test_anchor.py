@@ -380,3 +380,11 @@ def test_美股方式行被清空时验算报出而不崩溃(tmp_path):
     wb.save(path)
     fails, _ = V.verify(path, quiet=True)
     assert any("营业成本外推方式" in str(f) for f in fails), fails
+
+
+def test_美股第三节标题随外推方式变化(tmp_path):
+    """NVDA-1202 实跑：方式 = 1 时标题仍写「其余季度按年初至今同比外推」，与方式行对不上。"""
+    from openpyxl import load_workbook
+    ws = load_workbook(_build(tmp_path, _cal_nv()))["1_Assumptions"]
+    t = next(str(c.value) for c in ws["A"] if c.value and str(c.value).startswith("三、锚定"))
+    assert "营业成本按本年已公布季度毛利率外推" in t and "一次性项目" in t

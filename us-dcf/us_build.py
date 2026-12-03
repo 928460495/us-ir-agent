@@ -424,8 +424,11 @@ def build(cal: dict, path: str) -> dict:
         # 与 A 股同一规则（us_calibrate.quarterly_estimate）：已公布季度用实际，其余季度 =
         # 去年同季 ×（1 + 年初至今同比），营收与营业成本各用各的同比。占比法降为参考。
         k = int(IT["k"])
+        # 标题与方式行同口径（NVDA-1202：方式 = 1 时仍写「按年初至今同比外推」，与下方方式行对不上）
+        how = ("其余季度营收按年初至今同比外推、营业成本按本年已公布季度毛利率外推（去年同季有一次性项目）"
+               if IT.get("cogs_mode") == "ytd_gm" else "其余季度按年初至今同比外推")
         r = sec(r, f"三、锚定已披露季度（{IT['first']} ~ {IT['last']}，{IT['label']}已确定："
-                   "已公布季度用实际，其余季度按年初至今同比外推）")
+                   f"已公布季度用实际，{how}）")
         SW_LBL = "锚定开关（1=锚定 0=按增速外推）"
         ws.cell(r, 1, SW_LBL).font = Font(size=10); ws.cell(r, 1).border = BX
         cc = ws.cell(r, 2, 1); cc.font = F_IN; cc.fill = P_O; cc.number_format = "0"
