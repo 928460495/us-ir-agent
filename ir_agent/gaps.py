@@ -402,7 +402,8 @@ def _via_note(core: str, f: Factor) -> str:
     return ""
 
 
-def _from_web(client, f: Factor, corpus, industry: str, as_of: date, us: bool) -> FactorData:
+def _from_web(client, f: Factor, corpus, industry: str, as_of: date, us: bool,
+              base_end: date | None = None) -> FactorData:
     """④ 联网：模型综合结论 + 引用文章。没有结果返回 MISSING，不抛。"""
     try:
         got = conclusions.search(client, f.label, f.key, industry, as_of, us=us)
@@ -423,6 +424,7 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date, us: bool) -
                           note=f"{why} —— 取值为估计")
     arts: list[Article] = []
     for c in got.items:
+        c.base_end = base_end
         for a in c.articles:
             if all(a is not x for x in arts):
                 arts.append(a)
@@ -456,7 +458,8 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date, us: bool) -
 def collect(client, decomps: list[Decomposition], ledger: FactLedger,
             corpus, industry: str, as_of: date,
             sections=None, annual_url: str = "", us: bool = False,
-            pending: frozenset[str] = frozenset()) -> dict[str, FactorData]:
+            pending: frozenset[str] = frozenset(),
+            base_end: date | None = None) -> dict[str, FactorData]:
     """逐因子采集。已在账本的跳过；缺的依次尝试②年报、③研报、④外部网络。
 
     ②或③命中就不再往下走——先近后远，同时省一次联网调用。`sections`/
@@ -479,7 +482,7 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
         if f.key not in pending or not _via_note(core, f):
             out[f.key] = fd
             return
-        got = _from_web(client, f, corpus, industry, as_of, us)
+        got = _from_web(client, f, corpus, industry, as_of, us, base_end)
         if got.status != EXTERNAL:
             fd.note += f"（审核判「待采集」，已联网：{got.note}）"
             out[f.key] = fd
@@ -547,7 +550,7 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
                 source_excerpt=excerpt), core)
             continue
 
-        out[f.key] = _from_web(client, f, corpus, industry, as_of, us)
+        out[f.key] = _from_web(client, f, corpus, industry, as_of, us, base_end)
     return out
 
 
@@ -580,6 +583,7 @@ def to_json(data: dict[str, FactorData]) -> dict:
                 "source_excerpt": fd.source_excerpt,
                 "host_check_degraded": fd.host_check_degraded,
                 "conclusions": [{"claim": c.claim, "dropped": list(c.dropped),
+                                 "base_end": c.base_end.isoformat() if c.base_end else None,
                                  "articles": [_article_json(a) for a in c.articles]}
                                 for c in fd.findings
                                 if isinstance(c, Conclusion)]}
@@ -618,8 +622,10 @@ def from_json(raw: dict, decomps: list[Decomposition]
                             why_not=z.get("why_not", ""),
                             degraded=bool(z.get("degraded")))
                     for z in y.get("articles") or []]
+            be = y.get("base_end")
             c = Conclusion(factor_key=key, claim=y["claim"], articles=arts,
-                           dropped=list(y.get("dropped") or []))
+                           dropped=list(y.get("dropped") or []),
+                           base_end=date.fromisoformat(be) if be else None)
             c.marks = number_marks(c.claim, c.articles)
             concl.append(c)
         status, note = x.get("status", MISSING), x.get("note", "")

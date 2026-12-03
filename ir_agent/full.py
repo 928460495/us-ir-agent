@@ -2293,7 +2293,8 @@ def _collect_factors(r, as_of: date, client, md: dict, decomps,
         factor_data = gaps.collect(
             client, decomps, r.ledger, r.corpus or Corpus(as_of=as_of),
             industry, as_of, sections=getattr(r, "sections", None),
-            annual_url=getattr(r, "annual_url", ""), us=_is_us_run(r), pending=pending)
+            annual_url=getattr(r, "annual_url", ""), us=_is_us_run(r), pending=pending,
+            base_end=_base_end(r, as_of))
         md["因子数据"] = gaps.summary(factor_data, us=_is_us_run(r))
     except Exception as e:                                  # noqa: BLE001
         skipped.append(f"因子数据采集（{e.__class__.__name__}: {e}）")
@@ -2308,6 +2309,24 @@ def _collect_factors(r, as_of: date, client, md: dict, decomps,
     # 是「漏了也报不出来」。详见 `_factor_host_check_note` 自己的文档字符串。
     skipped += _factor_host_check_note(factor_data)
     return factor_data
+
+
+def _base_end(r, as_of: date) -> date | None:
+    """基期（最近完整年度）的期末日，供联网结论标「资料早于基期」（#5）。取不到给 None（不标）。
+
+    美股只认 `r.target_ends`（SEC 实际期末）：`period_end_date("2026FY")` 一律按 12-31 算，
+    英伟达这类非自然年财年会把基期末推后近一年、几乎所有文章都被误标。"""
+    from ir_agent.periods import UnknownPeriod, period_end_date
+
+    p = _latest_annual_period(r.ledger, as_of)
+    if p is None:
+        return None
+    if _is_us_run(r):
+        return (getattr(r, "target_ends", None) or {}).get(p)
+    try:
+        return period_end_date(p)
+    except UnknownPeriod:
+        return None
 
 
 def _is_us_run(r) -> bool:
