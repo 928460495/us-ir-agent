@@ -2449,6 +2449,14 @@ def _facts_digest(r) -> str:
         return ""
 
 
+def _year_cal(code: str, r, as_of: date) -> dict | None:
+    """阶段② 的校准结果（与阶段③ 同一个函数、同一份数据）；失败给 None，不中断预研。"""
+    try:
+        return dcf.calibrate_only(code, as_of=as_of, ledger=r.ledger, **_dcf_kw(r))
+    except Exception:                                       # noqa: BLE001
+        return None
+
+
 def _year_frame(code: str, r, as_of: date) -> str:
     """第 0 年 / 第 1 年口径（#4，2026-12-02），给阶段② 的方法论预研与辩论②。
 
@@ -2456,11 +2464,7 @@ def _year_frame(code: str, r, as_of: date) -> str:
     from ir_agent import assume
     from ir_agent.market import is_us
 
-    try:
-        cal = dcf.calibrate_only(code, as_of=as_of, ledger=r.ledger, **_dcf_kw(r))
-    except Exception:                                       # noqa: BLE001
-        cal = None
-    return assume.year_frame_note(cal, us=is_us(code))
+    return assume.year_frame_note(_year_cal(code, r, as_of), us=is_us(code))
 
 
 def _research_methodology(code: str, r, out: Path, client, *, judge,
@@ -3515,7 +3519,8 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
                        ctx + "\n\n【因子采集】\n" + _factor_ctx(factor_data, us=_is_us_run(r)),
                        cat, r, as_of, accept_manual, verified_by, skipped,
                        refresh=refresh_stance,
-                       brief=stance.factor_brief(meth, year_frame=frame), units=stance.units_of(meth))
+                       brief=stance.factor_brief(meth, year_frame=frame + "\n" + assume.balance_year_note(
+                           _year_cal(code, r, as_of))), units=stance.units_of(meth))
     if sb is None:
         o = _stop_for_manual(code, r, as_of, out, arts, skipped, client,
                              round_="B")
