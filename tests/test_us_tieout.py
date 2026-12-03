@@ -50,6 +50,37 @@ def test_现金恒等式_期初取上一财年末余额():
     assert res["期末现金=期初+净增加额"].status == "passed"
 
 
+CASH_DG = "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsIncludingDisposalGroupAndDiscontinuedOperations"
+
+
+def test_只用新标签报含受限现金总额_期末现金不退回资产负债表口径():
+    """TSLA-1204：特斯拉 2019 年起只用 …IncludingDisposalGroupAndDiscontinuedOperations 报总额，
+    旧映射退回资产负债表现金（不含受限现金），与含受限现金的净增加额混口径，勾稽差 2.05 亿误报 ✗。"""
+    d = doc({
+        CASH_DG: [_x(None, "2024-12-31", 17037000000, "2025-01-30", fy=2024),
+                  _x(None, "2025-12-31", 17616000000, "2026-01-29")],
+        "CashAndCashEquivalentsAtCarryingValue": [
+            _x(None, "2024-12-31", 16139000000, "2025-01-30", fy=2024),
+            _x(None, "2025-12-31", 16513000000, "2026-01-29")],
+        CHG: [_x("2025-01-01", "2025-12-31", 579000000, "2026-01-29")],
+    })
+    led = _led(parse_companyfacts(d, "1231", "sid"))
+    as_of = date(2026, 12, 4)
+    assert led.get("cash_end", "2025FY", as_of=as_of).value == D("17616000000")
+    assert led.get("cash_begin", "2025FY", as_of=as_of).value == D("17037000000")
+    assert led.get("cash_and_equivalents", "2025FY", as_of=as_of).value == D("16513000000")
+    res = {c.name: c for c in reconcile(led, "2025FY", as_of).results}
+    assert res["期末现金=期初+净增加额"].status == "passed"
+
+
+def test_旧标签与新标签并存时仍取旧标签():
+    """补新标签不改变 527 家只报旧标签公司的行为；两者并存时旧标签优先。"""
+    d = doc({CASH: [_x(None, "2025-12-31", 100, "2026-01-29")],
+             CASH_DG: [_x(None, "2025-12-31", 101, "2026-01-29")]})
+    led = _led(parse_companyfacts(d, "1231", "sid"))
+    assert led.get("cash_end", "2025FY", as_of=date(2026, 12, 4)).value == D("100")
+
+
 def test_无非控制性权益与现金流起点同标签_标不适用而非缺数据():
     led = _led(parse_companyfacts(_aapl_cash_doc(), "0927", "sid"))
     rep = reconcile(led, "2025FY", AS_OF)

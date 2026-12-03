@@ -109,7 +109,10 @@ _INSTANT: dict[str, tuple[str, ...]] = {
     "total_equity": ("StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
                      "StockholdersEquity"),
     # 现金流量表的期末现金（含受限现金），与资产负债表的 cash_and_equivalents 不是同一口径
+    # 同义新标签排在旧标签之后、资产负债表现金之前：TSLA 2019 年起只报新标签，旧映射退回资产负债表
+    # 现金（不含受限现金），与含受限现金的净增加额混口径（TSLA-1204）；只报旧标签的公司行为不变
     "cash_end": ("CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+                 "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsIncludingDisposalGroupAndDiscontinuedOperations",
                  "CashAndCashEquivalentsAtCarryingValue"),
 }
 _SHARES_DURATION: dict[str, tuple[str, ...]] = {
