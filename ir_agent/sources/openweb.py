@@ -76,6 +76,9 @@ _OFFICIAL_HOSTS: tuple[str, ...] = (
     "trendforce.com",           # TrendForce（中文名集邦咨询）
     "counterpointresearch.com", # Counterpoint Research
     "yolegroup.com",            # Yole Group
+    # 2026-12-03 核实：两站均直接渲染在自己的注册域上（裸域 301 到自己的 www 子域，不出注册域）
+    "semiconductors.org",       # SIA 美国半导体行业协会
+    "wsts.org",                 # WSTS 世界半导体贸易统计组织
 )
 
 # 券商自有站点的注册域。

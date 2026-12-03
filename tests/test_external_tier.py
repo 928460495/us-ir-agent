@@ -224,3 +224,25 @@ def test_结构哨兵_openweb模块任何函数都不得访问TierCOMPANY属性(
             f"{fn.__qualname__} 的字节码里出现了 COMPANY —— "
             "COMPANY 只能由巨潮适配器赋予，openweb.py 里任何函数都不该"
             "访问 Tier.COMPANY")
+
+
+# ── #6（2026-12-03）：SIA / WSTS 进官方；标签改名；台积电维持媒体 ─────────
+
+def test_SIA与WSTS注册域判官方_仿冒域不判():
+    from ir_agent.sources.openweb import tier_of_url
+    assert tier_of_url("https://www.semiconductors.org/news/x") is Tier.OFFICIAL
+    assert tier_of_url("https://wsts.org/76/Recent-News-Release") is Tier.OFFICIAL
+    assert tier_of_url("https://evil-wsts.org/x") is Tier.MEDIA
+    assert tier_of_url("https://semiconductors.org.evil.com/x") is Tier.MEDIA
+
+
+def test_SIA与WSTS全称判官方_台积电维持媒体():
+    from ir_agent.sources.web import tier_of
+    assert tier_of("Semiconductor Industry Association") is Tier.OFFICIAL
+    assert tier_of("World Semiconductor Trade Statistics") is Tier.OFFICIAL
+    assert tier_of("TSMC") is Tier.MEDIA
+
+
+def test_官方标签含一手研究机构():
+    from ir_agent.sources.external import TIER_LABEL
+    assert TIER_LABEL[Tier.OFFICIAL] == "官方/协会/一手研究机构"

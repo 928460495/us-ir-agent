@@ -204,6 +204,8 @@ _OFFICIAL_CN = (
 _OFFICIAL_ASCII = (
     "SEMI", "GARTNER", "TRENDFORCE", "IDC", "YOLE", "OMDIA", "IC INSIGHTS",
     "COUNTERPOINT", "WSTS", "SIA",
+    # 全称（2026-12-03）。缩写 SIA 原已在表里：前缀命中后剩余部分须由修饰词拼满，「SIAM…」不会命中
+    "SEMICONDUCTOR INDUSTRY ASSOCIATION", "WORLD SEMICONDUCTOR TRADE STATISTICS",
     "SEMI中国", "IDC中国", "GARTNER中国",
     # 美国政府统计与贸易机构（美股，2026-10-26）。与上面同一条规则：只收能唯一指向该机构的
     # 全称或惯用简称；「Federal Reserve Board」这类带部门名的写法单列全称，不靠修饰词拼
