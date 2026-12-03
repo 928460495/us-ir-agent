@@ -3271,6 +3271,8 @@ def _stance_round(client, out, fname, round_, subjects, ctx, cat, r,
         return res
 
     try:
+        if _is_us_run(r):                    # #11：billion 换算（NVDA-1202 差了 10 倍）
+            ctx = f"{ctx}\n\n**单位换算**：{stance.US_UNIT_NOTE}"
         res = stance.run_stance(client, round_=round_, subjects=subjects,
                                 context=ctx, catalog=cat, ledger=r.ledger,
                                 as_of=as_of, corpus=getattr(r, "corpus", None),
@@ -3698,7 +3700,7 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
     下去 → 停下交人工：写各轮记录与最后一稿，**不写 assumptions.json**（那是给门③
     批准的东西，未通过审核的稿子不能冒充它）。
     """
-    from ir_agent import assume, assume_review
+    from ir_agent import assume, assume_review, stance
 
     try:
         cal = dcf.calibrate_only(code, as_of=as_of, ledger=r.ledger, **_dcf_kw(r))
@@ -3734,7 +3736,9 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
                           # 预研阶段审核者的提醒/待采集（子项目二决定 7）。
                           method_review=list(method_review or []),
                           # 第 0 年 / 第 1 年口径（#4），与阶段② 同一段
-                          year_frame=assume.year_frame_note(cal, us=_is_us_run(r)))
+                          year_frame=assume.year_frame_note(cal, us=_is_us_run(r)),
+                          # #11：判断项理由与 8-K / 语料原文对照 billion 换算
+                          source=stance.corpus_text(getattr(r, "corpus", None)))
     except assume_review.ReviewStop as e:
         return _stop_for_assume_review(out, arts, e, code=code)
     except ClaudeCliError as e:

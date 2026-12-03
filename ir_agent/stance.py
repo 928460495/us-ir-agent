@@ -495,6 +495,47 @@ def _core(s: str) -> str:
     return re.split(r"[，,（(；;：:]", (s or "").strip(), maxsplit=1)[0].replace(" ", "")
 
 
+# #11（2026-12-03）：美股辩论② 与判断项提示里的换算。NVDA-1202 把 $N billion 写成 N 亿美元（差 10 倍）
+US_UNIT_NOTE = "$1 billion = 10 亿美元；$1 million = 100 万美元"
+
+_YI_USD = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*亿美元")
+_BILLION = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)\s*billion", re.IGNORECASE)
+
+
+def _dec(s: str) -> Decimal | None:
+    try:
+        return Decimal(s.replace(",", ""))
+    except InvalidOperation:
+        return None
+
+
+def _plain(d: Decimal) -> str:
+    return format(d.normalize(), "f")
+
+
+def billion_doubts(texts: list[str], source: str) -> list[str]:
+    """理由里的「N 亿美元」，原文有「$N billion」而没有「$N/10 billion」→ 疑似把 billion 直接写成亿。
+    **只报疑点**：原文另有 $N/10 billion 时说明写对了，不报；原文没有 billion（A 股）时零疑点。"""
+    have = {v for m in _BILLION.finditer(source or "") if (v := _dec(m.group(1))) is not None}
+    if not have:
+        return []
+    out: list[str] = []
+    for t in texts:
+        for m in _YI_USD.finditer(t or ""):
+            n = _dec(m.group(1))
+            if n is None or n not in have or n / 10 in have:
+                continue
+            raw = m.group(1)                   # 按正文原样写数字，人好对照
+            s = f"疑似把 ${raw} billion 写成 {raw} 亿美元（应为 {_plain(n * 10)} 亿美元）"
+            if s not in out:
+                out.append(s)
+    return out
+
+
+def corpus_text(corpus) -> str:
+    return "\n".join(getattr(d, "text", "") or "" for d in (getattr(corpus, "docs", None) or []))
+
+
 def unit_doubts(balances: list[Balance], units: dict[str, str]) -> list[str]:
     """平衡点的量级核对。**只报疑点，不驳回**：真有 0.1 个百分点的变动、真有五倍的增长，由判断项审核者判。"""
     if not units:
@@ -662,7 +703,9 @@ def run_stance(client, *, round_: str, subjects: list[str], context: str,
         probs = check_interval(bals)
         if not probs:
             return StanceResult(round_=round_, evidence=evs, balances=bals,
-                                dropped=dropped, doubts=unit_doubts(bals, units or {}))
+                                dropped=dropped,
+                                doubts=unit_doubts(bals, units or {})
+                                + billion_doubts([b.note for b in bals], corpus_text(corpus)))
         last = "；".join(probs)
         prompt = f"{base}\n---\n**上一稿被驳回**：{last}\n请据此重写全部行。\n"
     raise StanceFailed(f"连续 {max_attempts} 次给不出可用的平衡点：{last}", raw=raw)

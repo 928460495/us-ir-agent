@@ -356,7 +356,8 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
                     ledger, body: str, as_of, code: str = "", decomps=None,
                     factor_data: dict | None = None, base_margin=None,
                     anchor: dict | None = None, balances=None, catalog: str = "",
-                    method_review=(), max_rounds: int = MAX_ROUNDS, year_frame: str = ""):
+                    method_review=(), max_rounds: int = MAX_ROUNDS, year_frame: str = "",
+                    source: str = ""):
     """填写 → 代码读数与计算（不驳回）→ 审核 → 汇总。返回 (AssumptionSet, ReviewResult,
     rounds)。
 
@@ -394,7 +395,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         a.method_review = list(method_review or [])
         facts = assume.check(a, len(labels), ledger=ledger, body=body, as_of=as_of,
                              decomps=decomps, base_margin=base_margin, anchor=anchor,
-                             balances=balances)
+                             balances=balances, source=source)
         a.decomps = list(decomps) if isinstance(decomps, list) else []
         a.model = model
         if model is not None and not facts.blocking:

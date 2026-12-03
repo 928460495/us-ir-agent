@@ -74,3 +74,34 @@ def test_研报判断项附录_美股工作簿页名与基期写法():
         mp.undo()
     assert "1_Assumptions" in body and "1_假设" not in body
     assert "10-K 基期" in line + body and "年报基期" not in line + body
+
+
+# ── #11：判断项理由把 $N billion 写成 N 亿美元 → 疑点；美股提示有换算 ─────────
+
+def test_判断项理由billion写成亿_进事实():
+    from ir_agent import assume
+    from ir_agent.ledger import FactLedger
+    from test_assume import _full
+    a = assume.parse(_full(years=1), 1)
+    for r in a.rows:
+        r.note = "Q3 数据中心收入 51.2 亿美元，指引继续上行"
+    facts = assume.check(a, 1, ledger=FactLedger(), body="", as_of=AS_OF,
+                         source="Data Center revenue was $51.2 billion")
+    assert any("疑似把 $51.2 billion 写成 51.2 亿美元" in p for p in facts.problems)
+
+
+def test_美股判断项提示有billion换算():
+    from ir_agent import assume
+    from ir_agent.stance import US_UNIT_NOTE
+    judg = {"g_stats": (), "gm_stats": ()}
+    assert US_UNIT_NOTE in assume.build_prompt(judg, ["FY2027"], "ctx", us=True)
+    assert US_UNIT_NOTE not in assume.build_prompt(judg, ["2026"], "ctx", us=False)
+
+
+def test_判断项核对拿到语料原文():
+    import inspect
+
+    from ir_agent import assume, assume_review, full
+    assert "source=stance.corpus_text(" in inspect.getsource(full._propose_assumptions)
+    assert "source=source" in inspect.getsource(assume_review.fill_and_review)
+    assert "source=source" in inspect.getsource(assume.decide)

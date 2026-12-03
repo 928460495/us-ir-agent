@@ -247,3 +247,49 @@ def test_I3_主名相同_括号嵌套或逗号补充也认得():
     b = S.Balance("公司覆铜板销量增速相对行业出货增速的超额（(1+公司销量)/(1+行业需求)−1）", D("6"), D("8"), D("10"), "")
     out = S.unit_doubts([b], units)
     assert len(out) == 1 and "百分数" in out[0]
+
+
+# ── #11（2026-12-03）：$N billion 写成 N 亿美元 → 疑点（只标注） ─────────────
+
+def test_billion写成亿_报疑点():
+    got = S.billion_doubts(["数据中心收入 115.8 亿美元，环比提速"], "Data Center revenue was $115.8 billion, up 10%.")
+    assert got == ["疑似把 $115.8 billion 写成 115.8 亿美元（应为 1158 亿美元）"]
+
+
+@pytest.mark.parametrize("text,src", [
+    ("数据中心收入 1158 亿美元", "revenue was $115.8 billion"),                          # 换算对了
+    ("数据中心收入 115.8 亿美元", "revenue was $115.8 billion; segment $11.58 billion"),   # 原文另有 11.58 billion，写对了
+    ("数据中心收入 115.8 亿美元", "营收 115.8 亿美元"),                                   # 原文没有 billion（A 股 / 中文资料）
+    ("数据中心收入 1,158 亿美元", "revenue was $115.8 billion"),                         # 原文没有 $1,158 billion，不报
+])
+def test_billion_不误报(text, src):
+    assert S.billion_doubts([text], src) == []
+
+
+def test_billion_千分位与大小写():
+    assert S.billion_doubts(["1,234 亿美元"], "$1,234 Billion") == ["疑似把 $1,234 billion 写成 1,234 亿美元（应为 12340 亿美元）"]
+
+
+def test_辩论二合并billion疑点():
+    from ir_agent.sources.external import Corpus, Document, Tier
+    c = Corpus(as_of=date(2026, 11, 25))
+    c.add(Document(doc_id="8k", url="https://sec/x", title="8-K", publisher="NVIDIA", tier=Tier.COMPANY,
+                   published=date(2026, 11, 19), retrieved=date(2026, 11, 25), text="Revenue was $57.0 billion."))
+    seen = []
+
+    def client(p):
+        seen.append(p)
+        return ("多方｜销量同比增速｜好｜[[a@2025FY]]\n空方｜销量同比增速｜坏｜[[a@2025FY]]" if len(seen) < 3 else
+                "平衡｜毛利率累计变动｜-0.2｜0.5｜1.4｜Q3 营收 57.0 亿美元")
+    res = S.run_stance(client, round_="B", subjects=["毛利率累计变动"], context="c", catalog=_Cat(),
+                       ledger=FactLedger(), as_of=date(2026, 11, 25), corpus=c)
+    assert "疑似把 $57.0 billion 写成 57.0 亿美元（应为 570 亿美元）" in res.doubts
+
+
+def test_美股提示有billion换算():
+    import inspect
+
+    from ir_agent import full
+    assert S.US_UNIT_NOTE == "$1 billion = 10 亿美元；$1 million = 100 万美元"
+    src = inspect.getsource(full._stance_round)
+    assert "US_UNIT_NOTE" in src and "_is_us_run(r)" in src
