@@ -3748,7 +3748,8 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
                           # 预研阶段审核者的提醒/待采集（子项目二决定 7）。
                           method_review=list(method_review or []),
                           # 第 0 年 / 第 1 年口径（#4），与阶段② 同一段
-                          year_frame=assume.year_frame_note(cal, us=_is_us_run(r)),
+                          # 终审 I1：填写者与审核者也要知道平衡点对应哪一年
+                          year_frame=assume.year_frame_note(cal, us=_is_us_run(r)) + "\n" + assume.balance_year_note(cal, role="fill"),
                           # #11：判断项理由与 8-K / 语料原文对照 billion 换算
                           source=stance.corpus_text(getattr(r, "corpus", None)))
     except assume_review.ReviewStop as e:
