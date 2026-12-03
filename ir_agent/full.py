@@ -3258,7 +3258,10 @@ def _stance_round(client, out, fname, round_, subjects, ctx, cat, r,
                     raise stance.StanceFailed("；".join(probs))
                 skipped.append(f"多空辩论{round_}：沿用已有产物"
                                f"（要重抽加 --refresh-stance）")
-            res.doubts = stance.unit_doubts(res.balances, units or {})      # 人补写的、沿用的也核对量级
+            # 人补写的、沿用的也核对量级与 billion 换算（终审 I1：此前只重算量级，把 billion 疑点冲掉了）
+            res.doubts = (stance.unit_doubts(res.balances, units or {})
+                          + stance.billion_doubts([b.note for b in res.balances],
+                                                  stance.corpus_text(getattr(r, "corpus", None))))
         except (stance.StanceFailed, ValueError, KeyError, TypeError) as e:
             skipped.append(f"多空辩论{round_} 已有产物不可用（{str(e)[:160]}）"
                            f"—— 请修正 {path}，或加 --refresh-stance 重抽")

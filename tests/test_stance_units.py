@@ -293,3 +293,22 @@ def test_美股提示有billion换算():
     assert S.US_UNIT_NOTE == "$1 billion = 10 亿美元；$1 million = 100 万美元"
     src = inspect.getsource(full._stance_round)
     assert "US_UNIT_NOTE" in src and "_is_us_run(r)" in src
+
+
+def test_沿用已有辩论二产物_billion疑点不丢(tmp_path):
+    """终审 I1：门② 打回后重跑 --brief 会沿用 stance_b.json，那条路径曾把疑点整个改写成只有量级核对。"""
+    import json as _json
+    from types import SimpleNamespace
+
+    from ir_agent import full
+    from ir_agent.sources.external import Corpus, Document, Tier
+    c = Corpus(as_of=date(2026, 11, 25))
+    c.add(Document(doc_id="8k", url="https://sec/x", title="8-K", publisher="NVIDIA", tier=Tier.COMPANY,
+                   published=date(2026, 11, 19), retrieved=date(2026, 11, 25), text="Revenue was $57.0 billion."))
+    res = S.StanceResult(round_="B", balances=[S.Balance("毛利率累计变动", D("-0.2"), D("0.5"), D("1.4"),
+                                                          "Q3 营收 57.0 亿美元")])
+    (tmp_path / "stance_b.json").write_text(_json.dumps(res.to_json(), ensure_ascii=False), encoding="utf-8")
+    r = SimpleNamespace(code="NVDA", corpus=c, ledger=FactLedger())
+    got = full._stance_round(None, tmp_path, "stance_b.json", "B", ["毛利率累计变动"], "ctx", _Cat(), r,
+                             date(2026, 11, 25), False, "", [])
+    assert "疑似把 $57.0 billion 写成 57.0 亿美元（应为 570 亿美元）" in got.doubts
