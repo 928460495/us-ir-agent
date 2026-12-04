@@ -523,3 +523,47 @@ def transmission(view: CycleView, total_leverage: Decimal | None,
             if view.at_boundary else "")
     return (f"当前处于{view.phase.value}。{industry} 的传导路径：{hint}。"
             f"{tail}。{note}")
+
+
+# ── 行业官方统计的方向（spec 2026-12-04-industry-cycle-design §4.2）─────────────
+# 只给描述性的方向，**不定行业周期阶段**：行业周期没有公认的逐格画像，阶段由宏观定性模块判断。
+_IND_FLAT = {"yoy": Decimal("0.003"), "level": Decimal("0.02"), "pct": Decimal("0.0005")}
+
+
+@dataclass(frozen=True)
+class IndustryReading:
+    key: str
+    label: str
+    side: str                 # 需求 / 供给 / 价格 / 库存 / 信用
+    period: str
+    value: Decimal
+    direction: Direction
+    transform: str
+
+    def _shown(self) -> str:
+        if self.transform == "level":
+            return f"{self.value:.2f}"
+        return f"{self.value * 100:+.2f}%" if self.transform == "yoy" else f"{self.value * 100:.2f}%"
+
+    def human(self) -> str:
+        return f"  {self.label}（{self.side}）{self.period}：{self._shown()}，{self.direction.value}"
+
+    def prompt(self) -> str:
+        return f"  {self.label}（{self.side}）　[[{self.key}@{self.period}]]　方向：{self.direction.value}"
+
+
+def industry_readings(rows, ledger: FactLedger, as_of: date) -> list[IndustryReading]:
+    """rows：`fred.industry_rows(ff49)` 的 (序列, 端)。账本里没有的序列不出行。方向用 `_direction`
+    （最近三期首末之差），阈值按变换：同比 0.3 个百分点、比率原值 0.02、百分数 5 个基点。"""
+    from ir_agent.sources.fred import IND_LABELS
+
+    out = []
+    for spec, side in rows:
+        ser = _series(ledger, spec.key, as_of)
+        if not ser:
+            continue
+        per, val = ser[-1]
+        out.append(IndustryReading(spec.key, IND_LABELS.get(spec.key, spec.key), side, per, val,
+                                   _direction([v for _, v in ser], flat=_IND_FLAT[spec.transform]),
+                                   spec.transform))
+    return out

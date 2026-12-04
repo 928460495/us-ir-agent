@@ -1214,34 +1214,35 @@ def _load_industry_us(code: str, r, as_of: date) -> tuple[str, str, str]:
 
 
 def _industry_stats_us(peers, r, as_of: date, errs: list[str]) -> tuple[str, str]:
-    """本司 FF49 行业的官方统计（人口普查局出货、美联储分行业产出、零售销售），当时版本入账。"""
+    """本司 FF49 行业的官方统计（当时版本入账）与各序列的方向。没有登记的行业两边都写明原因 ——
+    宏观定性模块据此知道行业周期只能靠同业聚合与领先指标资料（spec 2026-12-04 §4.2–4.3）。"""
     import re as _re
 
+    from ir_agent.cycle import industry_readings
     from ir_agent.sources import fred
     from ir_agent.sources.macro import MacroUnavailable
 
     m = _re.match(r"FF49-(\d+)", peers.classification.used_path)
-    specs = fred.industry_series(int(m.group(1))) if m else ()
-    if not specs:
-        return "行业官方统计：本行业未登记（只登记了试跑涉及的四个 FF49 行业）", ""
+    if not m:
+        msg = "行业官方统计：未能确定 FF49 行业，没有取"
+        return msg, msg
+    ff49 = int(m.group(1))
+    if ff49 in fred.NO_INDUSTRY_STATS:
+        msg = f"行业官方统计：无行业官方统计 —— {fred.NO_INDUSTRY_STATS[ff49]}"
+        return msg, msg
     try:
-        facts, notes = fred.fetch_industry_stats(int(m.group(1)), as_of, r.store)
+        facts, notes = fred.fetch_industry_stats(ff49, as_of, r.store)
     except MacroUnavailable as e:
         errs.append(f"行业官方统计（{e}）")
         return "", ""
     errs += [f"行业官方统计（{n}）" for n in notes]
     for f in facts:
         r.ledger.put(f)
-    human, prompt = ["行业官方统计（当时公布的版本）"], []
-    for s_ in specs:
-        seen = [f for f in facts if f.key == s_.key and f.as_of <= as_of]
-        if not seen:
-            continue
-        f = max(seen, key=lambda f: f.period)
-        label = fred.IND_LABELS.get(s_.key, s_.key)
-        human.append(f"  {label}（{f.period}）{f.value * 100:.2f}%")
-        prompt.append(f"  {label}　[[{s_.key}@{f.period}]]")
-    return "\n".join(human), "\n".join(prompt)
+    reads = industry_readings(fred.industry_rows(ff49), r.ledger, as_of)
+    if not reads:
+        return "", ""
+    head = "行业官方统计（当时公布的版本；方向看最近三期首末之差）"
+    return "\n".join([head] + [x.human() for x in reads]), "\n".join([head] + [x.prompt() for x in reads])
 
 
 def _load_industry(code: str, r, as_of: date) -> tuple[str, str, str]:

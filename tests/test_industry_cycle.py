@@ -87,3 +87,96 @@ def test_季度序列同季同比(monkeypatch, tmp_path):
     _fake_obs(monkeypatch, [("2025-04-01", "100"), ("2026-04-01", "104")])
     fs = fred.fetch_series_asof("FDEFX", AS_OF, SnapshotStore(tmp_path))
     assert [(f.value, f.period) for f in fs] == [(D("0.04"), "2026Q2S")]
+
+
+# ── Task 2：方向与行业官方统计段 ─────────────────────────────
+
+from types import SimpleNamespace                                   # noqa: E402
+
+from ir_agent import cycle                                          # noqa: E402
+from ir_agent.ledger import Fact, FactLedger, Method                # noqa: E402
+
+SALES, INV = fred._IND["auto_sales"], fred._IND["auto_inventory_sales"]
+
+
+def _put(led, spec, vals, periods=None):
+    periods = periods or [f"2026-{m:02d}" for m in range(10 - len(vals) + 1, 11)]
+    for per, v in zip(periods, vals):
+        led.put(Fact(key=spec.key, value=D(v), unit=spec.unit, period=per, as_of=date(2026, 10, 20),
+                     source_id="fred_x", method=Method.REPORTED))
+
+
+def _dir(vals, spec=SALES):
+    led = FactLedger()
+    _put(led, spec, vals)
+    [r] = cycle.industry_readings([(spec, "需求")], led, AS_OF)
+    return r.direction
+
+
+def test_方向_回升回落持平():
+    assert _dir(["0.01", "0.02", "0.05"]) == cycle.Direction.UP
+    assert _dir(["0.05", "0.04", "0.01"]) == cycle.Direction.DOWN
+    assert _dir(["0.020", "0.021", "0.022"]) == cycle.Direction.FLAT
+    assert _dir(["2.50", "2.51", "2.51"], INV) == cycle.Direction.FLAT          # 原值阈值 0.02
+    assert _dir(["2.40", "2.45", "2.55"], INV) == cycle.Direction.UP
+
+
+def test_库存销售比显示原值不乘百分比():
+    led = FactLedger()
+    _put(led, INV, ["2.40", "2.45", "2.55"])
+    [r] = cycle.industry_readings([(INV, "库存")], led, AS_OF)
+    assert "2.55" in r.human() and "%" not in r.human()
+    assert "[[macro.ind_auto_inventory_sales@2026-10]]" in r.prompt() and "回升" in r.prompt()
+    assert "（库存）" in r.prompt()
+
+
+def test_同比显示百分比():
+    led = FactLedger()
+    _put(led, SALES, ["0.01", "0.02", "-0.035"])
+    [r] = cycle.industry_readings([(SALES, "需求")], led, AS_OF)
+    assert "-3.50%" in r.human() and "2026-10" in r.human()
+
+
+def test_季度序列按季度期间取最近三期():
+    spec = fred._IND["defense_spending"]
+    led = FactLedger()
+    _put(led, spec, ["0.01", "0.02", "0.04"], ["2025Q4S", "2026Q1S", "2026Q2S"])
+    [r] = cycle.industry_readings([(spec, "需求")], led, AS_OF)
+    assert r.period == "2026Q2S" and r.direction == cycle.Direction.UP
+
+
+def test_账本里没有的序列不出行():
+    assert cycle.industry_readings([(SALES, "需求")], FactLedger(), AS_OF) == []
+
+
+def _peers(ff49):
+    return SimpleNamespace(classification=SimpleNamespace(used_path=f"FF49-{ff49} 某行业"))
+
+
+def test_无登记行业输出原因且不调FRED(monkeypatch):
+    from ir_agent import full
+    monkeypatch.setattr(fred, "fetch_industry_stats", lambda *a: (_ for _ in ()).throw(AssertionError))
+    r = SimpleNamespace(ledger=FactLedger(), store=None)
+    human, prompt = full._industry_stats_us(_peers(48), r, AS_OF, [])
+    assert "无行业官方统计" in human and fred.NO_INDUSTRY_STATS[48] in human
+    assert prompt == human
+    human, prompt = full._industry_stats_us(SimpleNamespace(classification=SimpleNamespace(used_path="SIC")),
+                                            r, AS_OF, [])
+    assert "未能确定 FF49 行业" in human and prompt == human
+
+
+def test_行业段给模型方向与占位符(monkeypatch):
+    from ir_agent import full
+    src = FactLedger()
+    _put(src, SALES, ["0.05", "0.03", "-0.02"])
+    _put(src, INV, ["2.40", "2.45", "2.55"])
+    got = [src.get(k, p, as_of=AS_OF) for k, p in src._facts]                 # noqa: SLF001
+    monkeypatch.setattr(fred, "fetch_industry_stats", lambda ff49, as_of, store: (got, []))
+    r = SimpleNamespace(ledger=FactLedger(), store=None)
+    errs: list[str] = []
+    human, prompt = full._industry_stats_us(_peers(23), r, AS_OF, errs)
+    assert prompt.startswith("行业官方统计（当时公布的版本；方向看最近三期首末之差）")
+    assert "汽车总销量同比（经济分析局，季调年化）（需求）　[[macro.ind_auto_sales_yoy@2026-10]]　方向：回落" in prompt
+    assert "[[macro.ind_auto_inventory_sales@2026-10]]　方向：回升" in prompt
+    assert "-2.00%" in human and "2.55" in human and not errs
+    assert r.ledger.get("macro.ind_auto_sales_yoy", "2026-10", as_of=AS_OF).value == D("-0.02")
