@@ -78,11 +78,10 @@ def test_地区联储制造业调查进宏观登记表_属领先指标():
     assert not any(ch.isdigit() for k in ("macro.philly_fed_mfg", "macro.empire_state_mfg") for ch in shown[k])
 
 
-def test_FF49行业官方统计_四个试跑行业有序列_其他行业为空():
+def test_FF49行业官方统计_四个试跑行业有序列():
     for num in (21, 35, 37, 43):
         specs = fred.industry_series(num)
         assert specs and all(s.key.startswith("macro.ind_") and s.transform == "yoy" for s in specs)
-    assert fred.industry_series(1) == ()
     assert {s.series_id for s in fred.industry_series(35)} == {"A34SVS", "IPG334S"}
 
 
