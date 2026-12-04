@@ -180,3 +180,87 @@ def test_行业段给模型方向与占位符(monkeypatch):
     assert "[[macro.ind_auto_inventory_sales@2026-10]]　方向：回升" in prompt
     assert "-2.00%" in human and "2.55" in human and not errs
     assert r.ledger.get("macro.ind_auto_sales_yoy", "2026-10", as_of=AS_OF).value == D("-0.02")
+
+
+# ── Task 3：宏观定性的「行业周期」一行 ─────────────────────────
+
+from ir_agent import macro_view as MV                               # noqa: E402
+
+LINE = "行业周期: 放缓 | 滞后 | 汽车总销量同比 [[macro.ind_auto_sales_yoy@2026-10]] 回落，库存销售比回升"
+
+
+def test_解析行业周期一行():
+    v = MV.parse(f"政策取向: 宽松 | x\n{LINE}")
+    assert v.industry_cycle == MV.IndustryCycle("放缓", "滞后", LINE.split(" | ", 2)[2])
+    s = v.summary()
+    assert "行业周期：放缓（与总量周期滞后）" in s
+    assert s.index("政策取向") < s.index("行业周期")
+
+
+def test_行业周期写依据不足也读进来():
+    v = MV.parse("行业周期: 扩张 | 同步 | 依据不足：没有行业官方统计，同业聚合未取到")
+    assert v.industry_cycle and v.industry_cycle.basis.startswith("依据不足")
+
+
+def test_行业周期取值不合规只记说明():
+    v = MV.parse("行业周期: 景气 | 同步 | x")
+    assert v.industry_cycle is None and any("复苏/扩张/放缓/收缩" in n for n in v.read_notes)
+    v = MV.parse("行业周期: 扩张 | 正相关 | x")
+    assert v.industry_cycle is None and any("同步/领先/滞后/背离" in n for n in v.read_notes)
+    v = MV.parse("行业周期: 扩张 | 同步")
+    assert v.industry_cycle is None and any("字段不足" in n for n in v.read_notes)
+
+
+def test_缺行业周期不抛_交审核者():
+    v = MV.parse("政策取向: 宽松 | x")
+    assert v.industry_cycle is None
+    assert any("没有给出行业周期" in f for f in MV.facts(v, FactLedger(), AS_OF))
+
+
+def test_审核清单含行业周期():
+    items = MV.checklist(MV.parse(LINE))
+    assert items[:2] == [("取向", "政策取向"), ("行业", "行业周期")]
+    assert "行业" in MV.KINDS
+    assert "行业周期" in MV.RULES and "方向" in MV.RULES
+
+
+def test_提示词含行业周期必填说明():
+    assert "行业周期: <复苏|扩张|放缓|收缩> | <与总量周期的关系：同步|领先|滞后|背离> | <依据>" in MV.PROMPT
+    assert "依据不足" in MV.PROMPT
+    assert MV.PROMPT.index("政策取向: <") < MV.PROMPT.index("行业周期: <") < MV.PROMPT.index("二、传导路径")
+    assert "行业周期的领先指标" in MV.PROMPT
+
+
+def test_A股行业段写明无代码接入():
+    b = MV.industry_block("行业整体营收同比 [[industry.revenue_yoy@2025FY]]", us=False)
+    assert "A 股无代码接入的行业官方统计" in b and "industry.revenue_yoy" in b
+    assert b.startswith("行业资料")
+
+
+def test_美股行业段带入官方统计():
+    b = MV.industry_block("行业官方统计（当时公布的版本…）\n  汽车 [[macro.ind_auto_sales_yoy@2026-10]]", us=True)
+    assert "A 股" not in b and "macro.ind_auto_sales_yoy" in b
+
+
+def test_行业资料为空时写明():
+    assert "本次未取到" in MV.industry_block("", us=True)
+
+
+def test_assess把行业段交给撰写者与审核者():
+    from judge_stub import Judge
+    from ir_agent.sources.external import Corpus, Document, Tier
+    c = Corpus(as_of=AS_OF)
+    c.add(Document(doc_id="M1", url="https://example.com/m", title="宏观周报", publisher="甲证券",
+                   tier=Tier.SELLSIDE, published=date(2026, 10, 1), retrieved=AS_OF, text="央行降息。"))
+
+    class Client:
+        prompts: list = []
+
+        def __call__(self, p):
+            self.prompts.append(p)
+            return f"政策取向: 宽松 | 「央行降息」\n{LINE}"
+    cl, judge = Client(), Judge()
+    block = MV.industry_block("行业官方统计 [[macro.ind_auto_sales_yoy@2026-10]]", us=True)
+    v, ev = MV.assess(cl, c, FactLedger(), AS_OF, judge=judge, industry=block, max_rounds=1)
+    assert block in cl.prompts[0] and block in ev and block in judge.prompts[0]
+    assert v.industry_cycle.phase == "放缓"
