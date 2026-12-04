@@ -323,3 +323,37 @@ def test_阶段调用处把行业资料传给宏观定性(monkeypatch, tmp_path)
     full._analyse_qualitative("600519", r, AS_OF, None, md, pr, [], out=tmp_path, stops=[],
                               statuses=[], research_client="client")
     assert got["industry"] == pr["行业"]
+
+
+# ── Task 5：开放网络栏位与撰写规则 ──────────────────────────────
+
+from ir_agent.sources import openweb                                # noqa: E402
+
+CN_SLOTS = {"政策与监管", "需求领先指标", "竞争格局与份额", "替代品与新进入者", "公司重大动态",
+            "行业规模与增速", "上下游价格与供需"}
+US_SLOTS = {"政策监管与诉讼", "需求领先指标", "竞争格局", "替代品与新进入者", "公司重大动态",
+            "需求与规模", "价格与成本", "客户与合同"}
+
+
+def test_美股领先指标栏位找行业周期():
+    t = openweb.THEME_GUIDE_US["需求领先指标"]
+    assert t is openweb._LEADING_US
+    assert "行业周期位置" in t and "行业协会" in t and "库存销售比" in t and "汽车销量" in t
+
+
+def test_A股领先指标栏位找统计局月度发布():
+    t = openweb.THEME_GUIDE_CN["需求领先指标"]
+    assert "行业周期位置" in t and "国家统计局月度发布" in t and "产能利用率" in t
+
+
+def test_栏位个数不变():
+    assert set(openweb.THEME_GUIDE_CN) == CN_SLOTS and set(openweb.THEME_GUIDE_US) == US_SLOTS
+
+
+def test_撰写规则以行业周期一行为准():
+    from ir_agent.analyst import INDUSTRY_CYCLE_RULE, FactCatalog, build_prompt
+    assert "以宏观定性的「行业周期」一行为准" in INDUSTRY_CYCLE_RULE and "依据不足" in INDUSTRY_CYCLE_RULE
+    for code in ("600183", "TSLA"):
+        for brief in (True, False):
+            assert INDUSTRY_CYCLE_RULE in build_prompt(FactCatalog(entries=[]), code=code,
+                                                       period="2025FY", brief=brief)
