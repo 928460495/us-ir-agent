@@ -904,10 +904,14 @@ def _load_sections_us(r):
         return None, f"年报叙述章节（{e.__class__.__name__}: {e}）"
 
 
-def _load_macro_view(r, as_of: date, client, macro_pr: str, *, out: Path | None = None,
-                     sink: list | None = None, catalog: str = ""):
-    """宏观定性: 政策取向与传导路径。补的是读数之外的那一半。撰写者 + 审核者（子项目四）。"""
+def _load_macro_view(r, as_of: date, client, macro_pr: str, *, industry: str = "",
+                     out: Path | None = None, sink: list | None = None, catalog: str = ""):
+    """宏观定性: 政策取向、行业周期与传导路径。补的是读数之外的那一半。撰写者 + 审核者（子项目四）。
+
+    `industry`：行业段的模型口径（`pr["行业"]`：同业聚合 + 美股行业官方统计）。此前宏观定性看不到
+    行业数据，行业周期只能凭印象写（spec 2026-12-04-industry-cycle-design §1）。"""
     from ir_agent import macro_view as MV
+    from ir_agent.market import is_us
 
     if r.corpus is None or not r.corpus.docs:
         return "", "", "宏观定性（无外部宏观资料，政策取向缺文字依据）"
@@ -915,7 +919,8 @@ def _load_macro_view(r, as_of: date, client, macro_pr: str, *, out: Path | None 
     def run():
         return MV.assess(client, r.corpus, r.ledger, as_of, macro_pr,
                          judge=client, catalog=catalog,
-                         sensitivity=MV.sensitivity_block(r.ledger, r.period, as_of))[0]
+                         sensitivity=MV.sensitivity_block(r.ledger, r.period, as_of),
+                         industry=MV.industry_block(industry, us=is_us(r.code)))[0]
     if out is None:
         view = run()
     else:
@@ -2043,7 +2048,8 @@ def _analyse_qualitative(code: str, r, as_of: date, model,
         _refresh_external_md(r, md)
 
     collect("macro", {"关注的传导渠道": _CHANNELS_HINT, "本行业监管机构": us_ctx.get("regulators", "")})
-    take("宏观定性", lambda: _load_macro_view(r, as_of, qual_client, pr["宏观"], **kw))
+    take("宏观定性", lambda: _load_macro_view(r, as_of, qual_client, pr["宏观"],
+                                              industry=pr.get("行业", ""), **kw))
     if online and out is not None and md.get("宏观定性"):     # 审核没通过（QualStop）时为空 —— 不检索
         skipped.extend(_track_macro(code, r, as_of, out, research_client, md, pr))
     collect("strategy", {"主要对手": _rivals(r)})

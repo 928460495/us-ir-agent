@@ -264,3 +264,62 @@ def test_assess把行业段交给撰写者与审核者():
     v, ev = MV.assess(cl, c, FactLedger(), AS_OF, judge=judge, industry=block, max_rounds=1)
     assert block in cl.prompts[0] and block in ev and block in judge.prompts[0]
     assert v.industry_cycle.phase == "放缓"
+
+
+# ── Task 4：宏观定性接上行业资料 ────────────────────────────────
+
+def _macro_r(code):
+    from ir_agent.sources.external import Corpus, Document, Tier
+    c = Corpus(as_of=AS_OF)
+    c.add(Document(doc_id="M1", url="https://example.com/m", title="宏观周报", publisher="甲证券",
+                   tier=Tier.SELLSIDE, published=date(2026, 10, 1), retrieved=AS_OF, text="央行降息。"))
+    return SimpleNamespace(code=code, corpus=c, ledger=FactLedger(), period="2025FY")
+
+
+def _spy_assess(monkeypatch):
+    seen = {}
+
+    def assess(*a, **k):
+        seen.update(k)
+        return MV.MacroView(), ""
+    monkeypatch.setattr(MV, "assess", assess)
+    return seen
+
+
+def test_宏观定性拿到行业段_美股(monkeypatch):
+    from ir_agent import full
+    seen = _spy_assess(monkeypatch)
+    full._load_macro_view(_macro_r("TSLA"), AS_OF, None, "宏观",
+                          industry="行业官方统计 [[macro.ind_auto_sales_yoy@2026-10]]")
+    assert "macro.ind_auto_sales_yoy" in seen["industry"] and "A 股" not in seen["industry"]
+
+
+def test_宏观定性拿到行业段_A股写明无代码接入(monkeypatch):
+    from ir_agent import full
+    seen = _spy_assess(monkeypatch)
+    monkeypatch.setattr(fred, "fetch_series_asof", lambda *a, **k: (_ for _ in ()).throw(AssertionError))
+    full._load_macro_view(_macro_r("600519"), AS_OF, None, "宏观",
+                          industry="行业整体营收同比 [[industry.revenue_yoy@2025FY]]")
+    assert "A 股无代码接入的行业官方统计" in seen["industry"] and "industry.revenue_yoy" in seen["industry"]
+
+
+def test_阶段调用处把行业资料传给宏观定性(monkeypatch, tmp_path):
+    from ir_agent import full
+    from ir_agent.sources.external import Corpus
+    got = {}
+    monkeypatch.setattr(full, "_collect_module", lambda *a, **k: [])
+    monkeypatch.setattr(full, "_business_brief", lambda code, r: "")
+    monkeypatch.setattr(full, "_industry_path", lambda code: "某行业")
+    monkeypatch.setattr(full, "make_client", lambda **k: SimpleNamespace(total_cost_usd=0.0))
+    monkeypatch.setattr(full, "_load_strategy", lambda *a, **k: ("战略", "战略", ""))
+    monkeypatch.setattr(full, "_load_value_chain", lambda *a, **k: ("产业链", "产业链", ""))
+
+    def macro(*a, **k):
+        got.update(k)
+        return "宏观", "宏观", ""
+    monkeypatch.setattr(full, "_load_macro_view", macro)
+    md, pr = {}, {"宏观": "", "行业": "行业整体营收同比 [[industry.revenue_yoy@2025FY]]"}
+    r = SimpleNamespace(code="600519", quotes=None, corpus=Corpus(as_of=AS_OF), as_of=AS_OF)
+    full._analyse_qualitative("600519", r, AS_OF, None, md, pr, [], out=tmp_path, stops=[],
+                              statuses=[], research_client="client")
+    assert got["industry"] == pr["行业"]
