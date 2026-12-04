@@ -920,9 +920,15 @@ def _statements(wb, cal, path):
     eb(26, "Noncontrolling interests 少数股东权益", "少数股东权益",
        lambda c, i: f"={pc(c)}26+{P}!{c}{RMI}")
     eb(27, "  Total equity 权益合计", None, lambda c, i: f"={c}25+{c}26", NUM, True)
-    eb(28, "  Total liabilities & equity 负债和权益总计", None, lambda c, i: f"={c}24+{c}27", NUM, True)
+    eb(28, "  Total liabilities & equity 负债和权益总计", None, lambda c, i: f"={c}24+{c}27+{c}37", NUM, True,
+       "含第 37 行夹层权益")
     eb(29, "★ 平衡校验 = 资产 −（负债+权益）", None, lambda c, i: f"={c}16-{c}28", Z, True,
        "必须为 0", P_O)
+    # 夹层权益（TSLA-1204b）：申报报表列在负债与权益之间；放在末行以免移动 6..36 的既有行号
+    eb(37, "Redeemable NCI / temporary equity 夹层权益（可赎回少数股东权益）", None,
+       lambda c, i: f"={pc(c)}37", NUM, False,
+       "申报报表列在负债与权益之间，计入第 28 行；预测期保持基期账面值，股权桥中与少数股东权益一样扣除",
+       hist=hrow(BAL, "夹层权益")[:-1] + [round(float(O.get("mezz", 0.0) or 0.0), 6)])
     eb(30, "Net debt 净负债", None, lambda c, i: f"={c}18+{c}19+{c}21-{c}6-{c}7", NUM, False,
        "有息负债 − 现金 − 短期投资。经营租赁负债【不】计入（ASC 842 下租金已在 EBIT 内扣除）")
     eb(31, "NWC 营运资本", None, lambda c, i: f"={c}8+{c}9+{c}10-{c}20-{c}22")
@@ -1218,7 +1224,8 @@ def _dcf_sheet(wb, cal, path):
     MSr = r; r = put(r, "少数股东利润占比", f"={A}!B{GR['少数股东损益占比']}", PCT2, False, None, True)
     MIr = r; r = put(r, "减：少数股东权益",
                      f"=IF(B{MMr}=1,{A}!B{OR_['少数股东权益']},B{GXr}*B{MSr})")
-    EQr = r; r = put(r, "归母股权价值", f"=B{GXr}-B{MIr}", NUM, True)
+    MZr = r; r = put(r, "减：夹层权益（可赎回少数股东权益）", f"={A}!B{OR_['夹层权益']}")
+    EQr = r; r = put(r, "归母股权价值", f"=B{GXr}-B{MIr}-B{MZr}", NUM, True)
     SHr = r; r = put(r, "当前摊薄股数（百万股，含增发）",
                      f"={A}!B{OR_['摊薄股数（百万股）']}+{A}!B{FN['增发股数（百万股）']}", NUM, False,
                      "用【当前】股数而非终值年股数：FCFF 是融资前口径，回购属于融资决策，"
@@ -1285,7 +1292,8 @@ def _dcf_sheet(wb, cal, path):
             ev = (f"(({pv})+{tvpv})*(1+$A{r})^$B${RLr}"
                   f"-$B${FFr}*$B${RLr}*(1+$A{r})^($B${RLr}/2)")
             gx = f"({ev}-$B${NDr}+$B${NOr}+$B${FNr})"
-            eq = f"{gx}*(1-IF($B${MMr}=1,0,$B${MSr}))-IF($B${MMr}=1,{A}!$B${OR_['少数股东权益']},0)"
+            eq = (f"{gx}*(1-IF($B${MMr}=1,0,$B${MSr}))-IF($B${MMr}=1,{A}!$B${OR_['少数股东权益']},0)"
+                  f"-{A}!$B${OR_['夹层权益']}")
             cc = w.cell(r, 2 + i, f"=({eq})/$B${SHr}"); cc.font = F_FX; cc.number_format = USD
         r += 1
     w.cell(r, 1, "★ 中心格（生效 WACC，且 g = 生效值）应等于上方「每股内在价值」").font = Font(size=9, color="006400")
@@ -1354,6 +1362,7 @@ def _engine(wb, cal, D_):
         ("少数股东方式", f"={DS}!B{D_['MM']}"),
         ("少数股东占比", f"={DS}!B{D_['MS']}"),
         ("账面少数股东权益", f"={OO('少数股东权益')}"),
+        ("账面夹层权益", f"={OO('夹层权益')}"),
         ("总股本", f"={DS}!B{D_['SH']}"),
         ("终值ROIC模式", f"={A}!B{DR['终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）']}"),
         ("终值ROIC溢价", f"={A}!B{DR['终值 ROIC 收敛溢价（模式2 用）']}"),
@@ -1501,7 +1510,7 @@ def _engine(wb, cal, D_):
                                        f"+$B${AR['募资净额现值']}")
                 w[f"{SC['MI']}{r}"] = (f"=IF($B${AR['少数股东方式']}=1,$B${AR['账面少数股东权益']},"
                                        f"{SC['GX']}{r}*$B${AR['少数股东占比']})")
-                w[f"{SC['EQ']}{r}"] = f"={SC['GX']}{r}-{SC['MI']}{r}"
+                w[f"{SC['EQ']}{r}"] = f"={SC['GX']}{r}-{SC['MI']}{r}-$B${AR['账面夹层权益']}"
                 w[f"{SC['PS']}{r}"] = f"={SC['EQ']}{r}/$B${AR['总股本']}"
                 for n_, c_ in SC.items():
                     w[f"{c_}{r}"].font = F_FX

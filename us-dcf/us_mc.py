@@ -212,7 +212,7 @@ def simulate(inp: dict, P: dict) -> dict:
     gx = ev - nd + D["非经营资产（加回）"] + fin_pv
     mi = np.where(D["少数股东扣除方式（1=账面 2=价值）"] == 1,
                   o["少数股东权益"], gx * G["少数股东损益占比"])
-    ps = (gx - mi) / (o["摊薄股数（百万股）"] + F["增发股数（百万股）"])
+    ps = (gx - mi - o["夹层权益"]) / (o["摊薄股数（百万股）"] + F["增发股数（百万股）"])
     return dict(ps=ps, ev=ev, roic=np.broadcast_to(roic, (n,)).copy(), wacc=W, gt=gt,
                 dg=dg, dm=dm, beta=beta, tax=tax, dcx=dcx,
                 clipped=clipped, rej_detail=rej_detail,

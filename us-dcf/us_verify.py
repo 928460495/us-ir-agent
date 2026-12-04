@@ -305,7 +305,7 @@ def recompute(inp: dict):
              lti=src["长期投资"], gwi=src["商誉与无形资产"], onca=src["其他非流动资产"],
              ap=src["应付账款"], ocl=src["其他流动负债"], cur=src["一年内到期债务"],
              std=src["短期借款"], ltd=src["长期债务"], oncl=src["其他非流动负债"],
-             mi=src["少数股东权益"], eq=src["归母权益"], sh=src["摊薄股数（百万股）"],
+             mi=src["少数股东权益"], eq=src["归母权益"], sh=src["摊薄股数（百万股）"], mz=src["夹层权益"],
              rda=src["期初研发资本（Damodaran）"])
     rev = src["基期营业收入"]; rows = []
     full = expand_paths(inp)
@@ -370,7 +370,7 @@ def recompute(inp: dict):
         rows.append(dict(rev=rev, cogs=cogs, gp=gp, ebit=ebit, pbt=pbt, tax=tax, ni=ni,
                          mi=mi, nip=nip, sbc=sbc, eps=nip / sh, sh=sh, ar=ar, inv=iv,
                          oca=oca, ap=ap, ocl=ocl, ppe=ppe, gwi=gwi, cash=cash, std=std,
-                         ta=ta, tl=tl, eq=eq, mie=mie, te=eq + mie, check=ta - tl - eq - mie,
+                         ta=ta, tl=tl, eq=eq, mie=mie, te=eq + mie, mz=o["mz"], check=ta - tl - eq - mie - o["mz"],
                          ocf=ocf, dep=dep, amt=amt, capex=capex, fcff=fcff,
                          nwc=ar + iv + oca - ap - ocl, ie=ie, ii=ii,
                          rda=rda, rd_am=rd_am, rd=rd, onca=o["onca"], oncl=o["oncl"]))
@@ -412,13 +412,13 @@ def recompute(inp: dict):
     gx = ev - nd + D["非经营资产（加回）"] + fin_pv
     mi_ded = (src["少数股东权益"] if D["少数股东扣除方式（1=账面 2=价值）"] == 1
               else gx * G["少数股东损益占比"])
-    eqv = gx - mi_ded
+    eqv = gx - mi_ded - src["夹层权益"]       # 夹层权益（可赎回少数股东权益）按账面扣除
     sh0 = src["摊薄股数（百万股）"] + F["增发股数（百万股）"]
     return rows, dict(ke=ke, kd=kd, wacc=w, wacc_term=w_t, ic=ic, ic_rep=ic_rep, roic_calc=roic_calc, nopat_adj=nopat_adj,
                       roic=roic, rr=rr, nopat=nopat,
                       roic_mode=D["终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）"],
                       degrade=1.0 if degrade else 0.0, tf=tf, tv=tv, pv=pv, pvtv=pvtv,
-                      ev0=ev0, ev=ev, nd=nd, fin_pv=fin_pv, gx=gx, mi=mi_ded, eq=eqv,
+                      ev0=ev0, ev=ev, nd=nd, fin_pv=fin_pv, gx=gx, mi=mi_ded, mz=src["夹层权益"], eq=eqv,
                       ps=eqv / sh0, sh=sh0, tw=pvtv / ev0)
 
 
@@ -483,6 +483,12 @@ def verify(path: str, quiet: bool = False):
             chk(nm, sh, f"{c}{rw}", rows[i][key])
     for i, c in enumerate(CC):
         chk("平衡校验", "3_Balance", f"{c}29", 0.0)
+    # 夹层权益行（TSLA-1204b 起）：旧工作簿没有此行，夹层权益为 0 时不影响；不为 0 而缺行则是真错
+    if str(wb["3_Balance"].cell(37, 1).value or "").startswith("Redeemable"):
+        for i, c in enumerate(CC):
+            chk("夹层权益", "3_Balance", f"{c}37", rows[i]["mz"])
+    elif dv["mz"] != 0:
+        fails.append(("夹层权益", "3_Balance 缺夹层权益行", None, dv["mz"]))
 
     dm = _rowmap(wb["5_DCF"])
     for pfx, ref in [("股权成本 Ke", dv["ke"]), ("债务成本 Kd", dv["kd"]), ("WACC", dv["wacc"]),
@@ -500,6 +506,11 @@ def verify(path: str, quiet: bool = False):
             chk(pfx, "5_DCF", f"B{_find(dm, pfx)}", ref)
         except KeyError:
             fails.append((pfx, "未找到行", None, ref))
+    try:                                                   # 12-04 起的工作簿才有此行；旧工作簿夹层权益不为 0 时记错
+        chk("减：夹层权益", "5_DCF", f"B{_find(dm, '减：夹层权益')}", dv["mz"])
+    except KeyError:
+        if dv["mz"] != 0:
+            fails.append(("减：夹层权益", "未找到行", None, dv["mz"]))
     try:                                                   # 11-24 起的工作簿才有此行
         chk("调整后 NOPAT", "5_DCF", f"B{_find(dm, '调整后 NOPAT')}", dv["nopat_adj"])
     except KeyError:
