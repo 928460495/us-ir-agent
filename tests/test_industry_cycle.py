@@ -225,7 +225,7 @@ def test_审核清单含行业周期():
 
 
 def test_提示词含行业周期必填说明():
-    assert "行业周期: <复苏|扩张|放缓|收缩> | <与总量周期的关系：同步|领先|滞后|背离> | <依据>" in MV.PROMPT
+    assert "行业周期: <复苏|扩张|放缓|收缩> | <同步|领先|滞后|背离> | <依据>" in MV.PROMPT
     assert "依据不足" in MV.PROMPT
     assert MV.PROMPT.index("政策取向: <") < MV.PROMPT.index("行业周期: <") < MV.PROMPT.index("二、传导路径")
     assert "行业周期的领先指标" in MV.PROMPT
@@ -357,3 +357,64 @@ def test_撰写规则以行业周期一行为准():
         for brief in (True, False):
             assert INDUSTRY_CYCLE_RULE in build_prompt(FactCatalog(entries=[]), code=code,
                                                        period="2025FY", brief=brief)
+
+
+# ── 最终审查修复（2026-12-04）──────────────────────────────────
+
+def test_关系一格带标签也读进来():
+    """终审 I1：模板曾写「<与总量周期的关系：同步|…>」，模型照抄标签整行被丢。"""
+    for cell in ("与总量周期的关系：领先", "与总量周期：背离", "关系: 同步"):
+        v = MV.parse(f"行业周期: 阶段：扩张 | {cell} | 依据甲")
+        assert v.industry_cycle and v.industry_cycle.phase == "扩张", cell
+        assert v.industry_cycle.relation in MV.RELATIONS
+
+
+def test_模板第二格只列四个取值():
+    assert "行业周期: <复苏|扩张|放缓|收缩> | <同步|领先|滞后|背离> | <依据>" in MV.PROMPT
+
+
+def test_阅读版把行业周期排成小节_审核意见挂上():
+    """终审 I2：阅读版不认这一行，审核意见落进「其他审核意见」。"""
+    from ir_agent.fieldview import layout
+    from ir_agent.methodology_review import ReviewResult, Verdict
+    out = layout("macro_view", "政策取向: 宽松 | 甲\n行业周期: 放缓 | 滞后 | 依据乙",
+                 ReviewResult(verdicts=[Verdict("行业", "行业周期", "提醒", "理由丙", "", "")]))
+    assert "行业周期: 放缓 | 滞后" not in out and "其他审核意见" not in out
+    assert out.index("### 行业周期") < out.index("理由丙")
+    assert "| 行业周期 | — | 放缓 滞后 |" in out and "**依据**：依据乙" in out
+
+
+def test_期数不足不判方向():
+    """终审 I3：只有一两期时不能报「持平」。"""
+    led = FactLedger()
+    _put(led, SALES, ["0.01", "0.03"])
+    [r] = cycle.industry_readings([(SALES, "需求")], led, AS_OF)
+    assert r.direction is None
+    assert "期数不足，不判方向" in r.prompt() and "持平" not in r.prompt()
+    assert "期数不足" in r.human()
+
+
+def test_房地产需求端用新屋销售():
+    """全量探测：成屋销售（EXHOSLUSM495S）不在 ALFRED 版本库、只有最近 14 期，当时版本取回 HTTP 400。"""
+    sids = {s.series_id for s in fred.industry_series(47)}
+    assert "EXHOSLUSM495S" not in sids and "HSN1F" in sids
+    assert dict((s.series_id, e) for s, e in fred.industry_rows(47))["HSN1F"] == "需求"
+
+
+def test_拖欠率标签写明上行即信用恶化():
+    assert "上行表示信用恶化" in fred.IND_LABELS["macro.ind_loan_delinquency"]
+
+
+def test_登记行业取数失败时写明未取到(monkeypatch):
+    """终审 Minor 1（升为 Important）：返回空串时宏观定性会把已登记行业当成「无代码接入」。"""
+    from ir_agent import full
+    from ir_agent.sources.macro import MacroUnavailable
+    monkeypatch.setattr(fred, "fetch_industry_stats",
+                        lambda *a: (_ for _ in ()).throw(MacroUnavailable("缺 FRED_API_KEY")))
+    r = SimpleNamespace(ledger=FactLedger(), store=None)
+    errs: list[str] = []
+    human, prompt = full._industry_stats_us(_peers(23), r, AS_OF, errs)
+    assert "本次未取到" in prompt and prompt == human and errs
+    monkeypatch.setattr(fred, "fetch_industry_stats", lambda *a: ([], []))
+    human, prompt = full._industry_stats_us(_peers(23), r, AS_OF, [])
+    assert "本次未取到" in prompt

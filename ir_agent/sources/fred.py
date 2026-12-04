@@ -163,7 +163,9 @@ _IND = {
     "business_loans": _y("business_loans", "BUSLOANS"),
     "loan_delinquency": UsSeries("macro.ind_loan_delinquency", "DRALACBS", "pct", "Q", None),
     "pc_insurance_ppi": _y("pc_insurance_ppi", "PCU524126524126"),
-    "existing_home_sales": _y("existing_home_sales", "EXHOSLUSM495S"),
+    # spec 写的是成屋销售 EXHOSLUSM495S：它不在 ALFRED 版本库（当时版本取回 HTTP 400）、只给最近
+    # 14 期（2026-12-04 全量探测）。改用人口普查局新屋销售，按当时版本可取
+    "new_home_sales": _y("new_home_sales", "HSN1F"),
     "home_prices": _y("home_prices", "CSUSHPINSA"),
 }
 D_, S_, P_, I_, C_ = "需求", "供给", "价格", "库存", "信用"
@@ -215,7 +217,7 @@ _ROWS: dict[int, tuple[tuple[str, str], ...]] = {
     44: (("restaurant_sales", D_),),
     45: (("business_loans", D_), ("loan_delinquency", C_)),
     46: (("pc_insurance_ppi", P_),),
-    47: (("existing_home_sales", D_), ("housing_starts", S_), ("home_prices", P_)),
+    47: (("new_home_sales", D_), ("housing_starts", S_), ("home_prices", P_)),
 }
 US_INDUSTRY: dict[int, tuple[UsSeries, ...]] = {n: tuple(_IND[k] for k, _ in rows) for n, rows in _ROWS.items()}
 NO_INDUSTRY_STATS: dict[int, str] = {
@@ -294,9 +296,9 @@ IND_LABELS = {
     "macro.ind_wholesale_inventory_sales": "商业批发商库存销售比（人口普查局；上行表示库存积压）",
     "macro.ind_restaurant_sales_yoy": "餐饮场所零售额同比（人口普查局）",
     "macro.ind_business_loans_yoy": "商业银行工商业贷款同比（美联储）",
-    "macro.ind_loan_delinquency": "商业银行全部贷款拖欠率（美联储，季度）",
+    "macro.ind_loan_delinquency": "商业银行全部贷款拖欠率（美联储，季度；上行表示信用恶化）",
     "macro.ind_pc_insurance_ppi_yoy": "财产与意外险直保公司生产者价格指数同比（劳工统计局，代表保费定价）",
-    "macro.ind_existing_home_sales_yoy": "成屋销售同比（全美地产经纪商协会）",
+    "macro.ind_new_home_sales_yoy": "新屋（独户）销售同比（人口普查局）",
     "macro.ind_home_prices_yoy": "全美房价指数同比（标普 Case-Shiller）",
 }
 

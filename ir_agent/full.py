@@ -1239,13 +1239,15 @@ def _industry_stats_us(peers, r, as_of: date, errs: list[str]) -> tuple[str, str
         facts, notes = fred.fetch_industry_stats(ff49, as_of, r.store)
     except MacroUnavailable as e:
         errs.append(f"行业官方统计（{e}）")
-        return "", ""
+        msg = f"行业官方统计：本行业已登记，本次未取到（{e}）"
+        return msg, msg
     errs += [f"行业官方统计（{n}）" for n in notes]
     for f in facts:
         r.ledger.put(f)
     reads = industry_readings(fred.industry_rows(ff49), r.ledger, as_of)
     if not reads:
-        return "", ""
+        msg = "行业官方统计：本行业已登记，本次未取到"
+        return msg, msg
     head = "行业官方统计（当时公布的版本；方向看最近三期首末之差）"
     return "\n".join([head] + [x.human() for x in reads]), "\n".join([head] + [x.prompt() for x in reads])
 

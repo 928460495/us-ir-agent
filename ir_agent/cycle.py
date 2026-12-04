@@ -537,7 +537,7 @@ class IndustryReading:
     side: str                 # 需求 / 供给 / 价格 / 库存 / 信用
     period: str
     value: Decimal
-    direction: Direction
+    direction: Direction | None      # None：不足三期，不判方向
     transform: str
 
     def _shown(self) -> str:
@@ -545,16 +545,19 @@ class IndustryReading:
             return f"{self.value:.2f}"
         return f"{self.value * 100:+.2f}%" if self.transform == "yoy" else f"{self.value * 100:.2f}%"
 
+    def _dir(self) -> str:
+        return self.direction.value if self.direction else "期数不足，不判方向"
+
     def human(self) -> str:
-        return f"  {self.label}（{self.side}）{self.period}：{self._shown()}，{self.direction.value}"
+        return f"  {self.label}（{self.side}）{self.period}：{self._shown()}，{self._dir()}"
 
     def prompt(self) -> str:
-        return f"  {self.label}（{self.side}）　[[{self.key}@{self.period}]]　方向：{self.direction.value}"
+        return f"  {self.label}（{self.side}）　[[{self.key}@{self.period}]]　方向：{self._dir()}"
 
 
 def industry_readings(rows, ledger: FactLedger, as_of: date) -> list[IndustryReading]:
     """rows：`fred.industry_rows(ff49)` 的 (序列, 端)。账本里没有的序列不出行。方向用 `_direction`
-    （最近三期首末之差），阈值按变换：同比 0.3 个百分点、比率原值 0.02、百分数 5 个基点。"""
+    （最近三期首末之差），阈值按变换：同比 0.3 个百分点、比率原值 0.02、百分数 5 个基点；不足三期不判。"""
     from ir_agent.sources.fred import IND_LABELS
 
     out = []
@@ -563,7 +566,8 @@ def industry_readings(rows, ledger: FactLedger, as_of: date) -> list[IndustryRea
         if not ser:
             continue
         per, val = ser[-1]
-        out.append(IndustryReading(spec.key, IND_LABELS.get(spec.key, spec.key), side, per, val,
-                                   _direction([v for _, v in ser], flat=_IND_FLAT[spec.transform]),
+        # `_direction` 对一两期返回「持平」—— 那是没数据，不是没变化（终审 I3）
+        way = _direction([v for _, v in ser], flat=_IND_FLAT[spec.transform]) if len(ser) >= 3 else None
+        out.append(IndustryReading(spec.key, IND_LABELS.get(spec.key, spec.key), side, per, val, way,
                                    spec.transform))
     return out
