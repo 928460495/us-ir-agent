@@ -2636,6 +2636,12 @@ def _year_frame(code: str, r, as_of: date) -> str:
     return assume.year_frame_note(_year_cal(code, r, as_of), us=is_us(code))
 
 
+def _methodology_rounds_md(rounds: list) -> str:
+    """`drivers_rounds.md`：统一审核循环的各轮记录（`LoopRound`，也认旧的 `Round`）。"""
+    from ir_agent import assume_review as AR
+    return AR.rounds_markdown(rounds, title="方法论预研", author="提出者")
+
+
 def _research_methodology(code: str, r, out: Path, client, *, judge,
                           md: dict | None = None, stance_note: str = "", year_frame: str = ""):
     """方法论预研 —— **就多空争执的这几点，这家公司该怎么分解**。
@@ -2702,23 +2708,37 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
     try:
         # 提出者联网（`client`）；审核者不联网（`judge`）。审核者看到的「与提出
         # 者相同的资料」就是提出者的提示词本身。
-        m, review, rounds = MR.propose_and_review(
+        m, review, rounds, disputes = MR.propose_and_review(
             client, judge, industry=industry, code=code, prompt=prompt,
             materials=prompt, themes=themes, ledger=getattr(r, "ledger", None),
             as_of=getattr(r, "as_of", None), sections=getattr(r, "sections", None),
             corpus=getattr(r, "corpus", None), disclosure=bool(guides))
     except MR.ReviewStop as e:
-        (out / DRIVERS_ROUNDS_MD).write_text(MR.rounds_markdown(e.rounds),
+        (out / DRIVERS_ROUNDS_MD).write_text(_methodology_rounds_md(e.rounds),
                                              encoding="utf-8")
-        dumped = _dump_refused(out, e.rounds[-1].raw if e.rounds else "",
+        # 循环的补丁轮里 raw 只是补丁，最后一稿以 `e.last` 为准
+        dumped = _dump_refused(out, getattr(e, "last", None)
+                               or (e.rounds[-1].raw if e.rounds else ""),
                                DRIVERS_FAILED_RAW)
         raise MethodologyStop(
             f"{e} —— 各轮记录：{out / DRIVERS_ROUNDS_MD}"
             + (f"；最后一稿：{dumped}" if dumped else "")) from e
     except ClaudeCliError as e:
         raise MethodologyStop(_methodology_api_failed(e)[1]) from e
-    (out / DRIVERS_ROUNDS_MD).write_text(MR.rounds_markdown(rounds), encoding="utf-8")
+    from ir_agent import escalation, review_loop
+    (out / DRIVERS_ROUNDS_MD).write_text(_methodology_rounds_md(rounds), encoding="utf-8")
     (out / DRIVERS_REVIEW_JSON).write_text(MR.dump_review(review), encoding="utf-8")
+    (out / "drivers_loop.json").write_text(review_loop.dump(m.loop), encoding="utf-8")
+    if disputes:
+        # spec 5.5：方法论分解式有争议 → 当场停下，附争议记录路径；人改 drivers.md 并签名后
+        # 重跑 --brief。不写 drivers.md：重跑会把已有的 drivers.md 当成人已确认的版本读回。
+        record = escalation.write_record(out, "驱动因子分解", disputes)
+        dumped = _dump_refused(out, m.loop.draft, DRIVERS_FAILED_RAW)
+        raise MethodologyStop(
+            f"方法论分解式经三轮审核与升级仍有 {len(disputes)} 项争议未解决，交人工裁决 —— "
+            f"争议记录：{record}；各轮记录：{out / DRIVERS_ROUNDS_MD}"
+            + (f"；撰写者第 3 轮稿：{dumped}" if dumped else "")
+            + "。请据此改写分解式（改后存为 drivers.md 并签名）后重跑 --brief")
 
     # ── 两段标注（都不阻断）─────────────────────────────────────
     # **没有辩论① 的结论就不做覆盖标注。** spec 对 `theme_coverage` 写的是
