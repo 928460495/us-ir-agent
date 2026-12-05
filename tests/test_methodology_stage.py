@@ -99,3 +99,49 @@ def test_争议后按消息操作可续跑_读回不退回两标量_不调模型
     m, note = full._research_methodology("600584", _R(), tmp_path, boom, judge=boom)
     assert m is not None and m.model.mode == "水平"
     assert "经人工修改" in note
+
+
+class _Client:
+    total_cost_usd = 0
+
+
+class _RP:
+    code = "600584"
+    period = "2025FY"
+
+
+def _stop(tmp_path, capsys, **kw):
+    from datetime import date
+    from ir_agent import full
+    full._stop_for_methodology("600584", _RP(), date(2026, 12, 6), tmp_path, {}, [],
+                               _Client(), "why-text", **kw)
+    return capsys.readouterr().err
+
+
+def test_停下提示_争议停下指向争议稿与争议记录(tmp_path, capsys):
+    (tmp_path / "drivers_disputed.md").write_text("x", encoding="utf-8")
+    err = _stop(tmp_path, capsys, disputed=True)
+    assert "drivers_disputed.md" in err and "争议记录_驱动因子分解.md" in err
+    assert "drivers.md" in err and "未能解析" not in err
+
+
+def test_停下提示_非争议停下不受旧的争议稿影响(tmp_path, capsys):
+    (tmp_path / "drivers_disputed.md").write_text("stale", encoding="utf-8")
+    err = _stop(tmp_path, capsys)
+    assert "why-text" in err and "drivers_failed_raw.md" in err
+    assert "drivers_disputed.md" not in err and "未能解析" in err
+
+
+def test_争议停下带disputed标记_审核者答不全不带(tmp_path, monkeypatch):
+    from ir_agent import full
+    _setup(monkeypatch)
+    j = Judge({"模式": "致命"}, sentences={"模式": (1,)})
+    with pytest.raises(full.MethodologyStop) as e:
+        full._research_methodology("600584", _R(), tmp_path,
+                                   _Writer(DSL, "改 S1: 模式: 水平", "改 S1: 模式: 水平"), judge=j)
+    assert e.value.disputed is True
+    (tmp_path / "b").mkdir()
+    with pytest.raises(full.MethodologyStop) as e2:
+        full._research_methodology("600584", _R(), tmp_path / "b", _Writer(DSL),
+                                   judge=Judge(skip={("模式", "模式")}))
+    assert e2.value.disputed is False
