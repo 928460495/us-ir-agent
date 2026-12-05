@@ -17,6 +17,7 @@ _CLOSE = "」”"
 _TAIL = "。！？」”)）"
 _URL = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
 _LABEL = re.compile(r"\[S\d+\] ?")
+_MARK = re.compile(r"【待人工裁决：[^】]*】")
 _QUOTES = "「」“”\"'‘’"
 
 
@@ -84,8 +85,13 @@ def split(text: str) -> list[Sent]:
         elif quote == 0:
             if c in _CN_END:
                 j = i + 1
-                while j < n and text[j] in _TAIL:
-                    j += 1
+                while j < n:
+                    if text[j] in _TAIL:
+                        j += 1
+                    elif (mk := _MARK.match(text, j)):
+                        j = mk.end()      # 待人工裁决标记留在它所标注的句子上
+                    else:
+                        break
                 start = emit(j)
                 i = start
                 continue
@@ -167,7 +173,7 @@ class Applied:
 
 def _has_end(t: str) -> bool:
     """文本（忽略末尾收口引号括号）是否以句末标点结尾。"""
-    t = t.rstrip()
+    t = _MARK.sub("", t).rstrip()
     while t and t[-1] in "」”)）":
         t = t[:-1]
     return bool(t) and t[-1] in "。！？.!?"
@@ -196,6 +202,8 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
             rejected.append(f"{desc}：S{p.target} 未被点名")
         elif p.op == "增":
             adds.setdefault(p.target, []).append(p)
+        elif p.op == "删" and _MARK.search(sents[p.target - 1].text):
+            rejected.append(f"{desc}：该句带待人工裁决标记，不得删除")
         elif p.op in ("改", "删"):
             final[p.target] = p
         else:
@@ -212,7 +220,9 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
             chunks.append((k, s.text + s.sep))
         elif p.op == "改":
             touched.add(k)
-            chunks.append((k, fix(p.text) + s.sep))
+            new = fix(p.text)
+            lost = [m for m in _MARK.findall(s.text) if m not in new]
+            chunks.append((k, new + "".join(lost) + s.sep))
         else:
             touched.add(k)
         for a in adds.get(k, []):

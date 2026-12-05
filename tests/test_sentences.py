@@ -111,3 +111,36 @@ def test_未闭合双方括号不吞后文():
     ss = S.split(t)
     assert [s.text for s in ss] == ["甲。", "[[a.b 乙。", "丙。", "丁。"]
     assert "".join(s.text + s.sep for s in ss) == t
+
+
+# ---- 待人工裁决标记（Task 7 fix 1）----
+MK = "【待人工裁决：争议记录_m.md#乙】"
+
+
+def test_标记紧跟句末_留在前一句():
+    t = f"甲。乙。{MK}丙。"
+    ss = S.split(t)
+    assert [s.text for s in ss] == ["甲。", f"乙。{MK}", "丙。"]
+    assert "".join(s.text + s.sep for s in ss) == t
+
+
+def test_标记在全稿末尾_留在最后一句():
+    t = f"甲。乙。{MK}"
+    ss = S.split(t)
+    assert [s.text for s in ss] == ["甲。", f"乙。{MK}"]
+    assert "".join(s.text + s.sep for s in ss) == t
+
+
+def test_删除带标记的句子_被拒():
+    t = f"甲。乙。{MK}丙。"
+    a = S.apply(t, [S.Patch("删", 2)], named={2}, allow_append=False)
+    assert a.text == t
+    assert any("待人工裁决标记，不得删除" in r for r in a.rejected)
+
+
+def test_改带标记的句子_补回原标记():
+    t = f"甲。乙。{MK}丙。"
+    a = S.apply(t, [S.Patch("改", 2, "乙改。")], named={2}, allow_append=False)
+    assert a.text == f"甲。乙改。{MK}丙。" and not a.rejected
+    b = S.apply(t, [S.Patch("改", 2, f"乙改。{MK}")], named={2}, allow_append=False)
+    assert b.text == a.text

@@ -119,8 +119,12 @@ def _match_header(line: str, items: list[_Item]) -> _Item | None:
         return None
     head, rest = m.group(1).strip(), m.group(2).strip().rstrip("：:").strip()
     if rest:
-        for it in items:
-            if it.kind == head and (it.subject == rest or rest.startswith(it.subject)):
+        by_len = sorted(items, key=lambda i: len(i.subject), reverse=True)
+        for it in items:                       # 先精确，再最长前缀
+            if it.kind == head and it.subject == rest:
+                return it
+        for it in by_len:
+            if it.kind == head and rest.startswith(it.subject):
                 return it
         for it in items:
             if rest == it.subject.split("（", 1)[0]:
@@ -244,9 +248,11 @@ def _second_review(judge2, stage, edited: str, items: list[_Item], histories: di
             got.setdefault(k, v)
         for line in raw.splitlines():
             t = line.strip().lstrip("-*• ").strip()
-            for k, s in expected:
-                if t.startswith(f"[{k}] {s}") and (k, s) in new:
-                    lines.setdefault((k, s), t)
+            for k, s in sorted(expected, key=lambda ks: len(ks[1]), reverse=True):
+                if t.startswith(f"[{k}] {s}"):
+                    if (k, s) in new:
+                        lines.setdefault((k, s), t)
+                    break
         missing = [e for e in expected if e not in got]
         if not missing:
             break
@@ -373,6 +379,14 @@ def escalate(judge, judge2, stage, rounds: list, draft: str, fatal: list):
             d = by_item[key]
             d.sentences = tuple(sorted(set(d.sentences) | set(sents)))
             d.history.append(f"合成后代码核对：{line}")
+        elif (esc := next((it for it in work if it.key == key), None)) is not None:
+            # 复核判不成立，但回到撰写者版本后代码核对仍不过：沿用已有记录
+            d = Dispute(key[0], key[1], sents,
+                        list(histories[key]) + [f"合成后代码核对：{line}"],
+                        texts.get(key, ""), lines.get(key, UNANSWERED))
+            disputes.append(d)
+            record[esc.label].update({"final": FINAL_FATAL,
+                                      "note": "复核判不成立，但合成后代码核对仍不过"})
         else:
             d = Dispute(key[0], key[1], sents, [f"合成后代码核对：{line}"], "", "")
             disputes.append(d)

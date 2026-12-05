@@ -329,3 +329,39 @@ def test_unresolved_只列剩余标记(tmp_path):
     assert E.unresolved([f]) == [m1, m2]
     f.write_text(f"甲。乙。{m2}", encoding="utf-8")
     assert E.unresolved([f, tmp_path / "不存在.md"]) == [m2]
+
+
+# ---- fix round 1 ----
+def test_前缀相同的条目_各自分组各自作答():
+    f = [fv("买方议价", [1]), fv("买方议价（美国）", [2])]
+    j = Script("[五力] 买方议价\n改 S1: 甲改。\n[五力] 买方议价（美国）\n改 S2: 乙改。")
+    l1 = second("买方议价", "成立", "已解决", why="理由一")
+    l2 = second("买方议价（美国）", "成立", "已解决", why="理由二")
+    final, disputes = run_escalate(j, Script(l2 + "\n" + l1), f)
+    assert final == "甲改。乙改。丙。" and list(disputes) == []
+    assert disputes.record["[五力] 买方议价"]["second"] == l1
+    assert disputes.record["[五力] 买方议价（美国）"]["second"] == l2
+
+
+def test_前缀相同_仍致命时各记各的第二审核者行():
+    f = [fv("买方议价", [1]), fv("买方议价（美国）", [2])]
+    l1 = second("买方议价", "成立", "仍致命", why="理由一")
+    l2 = second("买方议价（美国）", "成立", "仍致命", why="理由二")
+    _, disputes = run_escalate(Script(""), Script(l1 + "\n" + l2), f)
+    assert {d.item: d.second for d in disputes} == {"买方议价": l1, "买方议价（美国）": l2}
+
+
+def test_代码致命被判不成立_合成后仍不过_保留完整记录():
+    d = "甲。出货 78 万台。丙。"
+    f = [fv("数字核对", [2], kind="代码", origin="code")]
+    line = second("数字核对", "不成立", "—", kind="代码", why="复核者认为不要紧")
+    final, disputes = run_escalate(Script("[代码] 数字核对\n改 S2: 出货 77 万台。"),
+                                   Script(line), f, draft=d)
+    assert final == d and len(disputes) == 1
+    dp = disputes[0]
+    assert len(dp.history) == 4 and "合成后代码核对" in dp.history[-1]
+    assert dp.self_edit == "改 S2: 出货 77 万台。" and dp.second == line
+    rec = disputes.record["[代码] 数字核对"]
+    assert rec["self_edit"] == "改 S2: 出货 77 万台。" and rec["second"] == line
+    assert rec["final"] == E.FINAL_FATAL
+    assert rec["note"] == "复核判不成立，但合成后代码核对仍不过"
