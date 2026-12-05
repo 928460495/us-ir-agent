@@ -2220,7 +2220,7 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
               "disputes": [], "dispute_lines": []}
     if res_f.exists():
         raw = res_f.read_text(encoding="utf-8")
-        view = parse(raw)
+        view = parse(escalation.MARKER_RE.sub("", raw))     # 标记只留在文件里，不进解析
         left = escalation.MARKER_RE.findall(raw)
         if left:                      # 稿子里还有标记：人还没裁决完，不能读作「审核通过」
             status.update(state=DISPUTED, disputes=[_marker_anchor(m) for m in left],
@@ -2258,7 +2258,7 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
         # 争议句保留撰写者第 3 轮的版本并加标记；下游读到的是带标记的稿子（spec 5.5）。
         raw = escalation.mark(raw, disputes, label)
         try:
-            marked = parse(raw)
+            marked = parse(escalation.MARKER_RE.sub("", raw))
         except Exception:                                   # noqa: BLE001
             marked = None
         if marked is not None:
@@ -2268,6 +2268,8 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
             view = marked
         record = escalation.write_record(out, label, disputes)
     res_f.write_text(raw, encoding="utf-8")
+    if disputes:
+        view.review.fingerprint = Q.fingerprint(raw)    # 对得上带标记的稿子，阅读版才列审核意见
     failed_f.unlink(missing_ok=True)       # 上一轮停下留的底稿已过时
     review_f.write_text(Q.dump(view.review, passed=not disputes,
                                corpus_fp=Q.corpus_fingerprint(corpus, _MODULE_OF.get(prefix))), encoding="utf-8")
@@ -3624,7 +3626,14 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     if left:
         raise SystemExit("仍有待人工裁决的条目，处理后再签名：\n"
                          + "\n".join(f"- {m}" for m in left)
-                         + "\n（见各 争议记录_*.md；采用哪一版、或自行修改后，删掉稿子里对应的标记）")
+                         + "\n（见各 争议记录_*.md；采用哪一版、或自行修改后，删掉稿子里对应的标记，"
+                         "再重跑 --analyse（不调模型）刷新门①清单）")
+    md, pr = _restore_state(out)
+    stale = [m for v in [*md.values(), *pr.values()] if isinstance(v, str)
+             for m in escalation.MARKER_RE.findall(v)]
+    if stale:
+        raise SystemExit("已处理标记，请先重跑 --analyse（不调模型）刷新门①清单；"
+                         "state.json 里还留着旧的争议条目：\n" + "\n".join(f"- {m}" for m in stale))
     _sign_sources(out, verified_by)
 
     # **两个 client，不能合成一个。** 预研要联网补方法论、`gaps.collect` 的

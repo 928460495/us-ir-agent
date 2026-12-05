@@ -4652,8 +4652,20 @@ def test_定性审核_端到端_战略三轮不过_带标记继续_产业链照�
     (tmp_path / "strategy.md").write_text(
         re.sub(r"【待人工裁决：[^】]*】", "", raw), encoding="utf-8")
     calls.update(战略=0, 产业链=0)
+    # 文件里的标记删了、没重跑 --analyse：state.json 里还留着旧争议，--brief 照样拒绝
+    with pytest.raises(SystemExit) as e2:
+        full.run_brief("600176", _QualR(), date(2026, 10, 17), tmp_path, "xhl")
+    assert "已处理标记，请先重跑 --analyse（不调模型）刷新门①清单" in str(e2.value)
     o2 = full.run_analyse("600176", _QualR(), date(2026, 10, 17), tmp_path)
     assert calls == {"战略": 0, "产业链": 0}, "通过的与人工接手的都不该再调模型"
+    class _Reached(Exception):
+        pass
+
+    def reached(*a, **k):
+        raise _Reached
+    monkeypatch.setattr(full, "_sign_sources", reached)
+    with pytest.raises(_Reached):           # 重跑 --analyse 后，检查放行
+        full.run_brief("600176", _QualR(), date(2026, 10, 17), tmp_path, "xhl")
     assert o2.stage is full.Stage.AWAITING_SOURCES, o2.skipped
     assert any(s.startswith("定性分析经人工修改：战略分析") for s in o2.skipped)
     assert "战略分析：✎ 经人工修改，以签名确认的版本为准" in (tmp_path / full.SOURCES_MD).read_text(encoding="utf-8")

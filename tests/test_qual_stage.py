@@ -287,3 +287,88 @@ def test_人删掉全部标记后签名_放行(tmp_path, monkeypatch):
     monkeypatch.setattr(full, "_sign_sources", reached)
     with pytest.raises(_Reached):
         full.run_brief("600176", None, __import__("datetime").date(2026, 10, 17), tmp_path, "xhl")
+
+
+# ══ Task 9 修复轮 1 ══════════════════════════════════════════════════════════
+
+def test_门一阅读版_争议稿不标经人工修改_仍列致命项_人删标记后才标(tmp_path):
+    from ir_agent import readable
+    _call(tmp_path, _disputed_view)
+    build = readable._field_doc("strategy")
+    doc = build(tmp_path / "strategy.md", tmp_path, "战略分析")
+    assert "经人工修改" not in doc, doc
+    assert "买方议价" in doc and "论据不足" in doc
+    raw = (tmp_path / "strategy.md").read_text(encoding="utf-8")
+    import re
+    (tmp_path / "strategy.md").write_text(re.sub(r"【待人工裁决：[^】]*】", "", raw), encoding="utf-8")
+    assert "经人工修改" in build(tmp_path / "strategy.md", tmp_path, "战略分析")
+
+
+def _stale_setup(tmp_path):
+    from ir_agent import escalation
+    _call(tmp_path, _disputed_view)
+    raw = (tmp_path / "strategy.md").read_text(encoding="utf-8")
+    import re
+    (tmp_path / "strategy.md").write_text(re.sub(r"【待人工裁决：[^】]*】", "", raw), encoding="utf-8")
+    (tmp_path / "state.json").write_text(json.dumps(
+        {"md": {"战略": "摘要\n- [五力] 买方议价　" + MARK}, "pr": {}}, ensure_ascii=False),
+        encoding="utf-8")
+
+
+def test_文件标记已删但state里还有_brief拒绝并提示重跑analyse(tmp_path, monkeypatch):
+    import datetime
+    _stale_setup(tmp_path)
+    monkeypatch.setattr(full, "_sign_sources", lambda *a, **k: pytest.fail("不得签名"))
+    monkeypatch.setattr(full, "make_client", lambda **k: pytest.fail("不得建 client"))
+    with pytest.raises(SystemExit) as e:
+        full.run_brief("600176", None, datetime.date(2026, 10, 17), tmp_path, "xhl")
+    assert "已处理标记，请先重跑 --analyse（不调模型）刷新门①清单" in str(e.value)
+
+
+def test_仍有标记的拒绝信息与争议记录页脚都提示重跑analyse(tmp_path, monkeypatch):
+    import datetime
+    _call(tmp_path, _disputed_view)
+    assert "重跑 --analyse" in (tmp_path / "争议记录_战略分析.md").read_text(encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        full.run_brief("600176", None, datetime.date(2026, 10, 17), tmp_path, "xhl")
+    assert "重跑 --analyse" in str(e.value)
+
+
+@pytest.mark.parametrize("name,text", [
+    ("strategy", "护城河: 无明显护城河"),
+    ("macro_view", "政策取向：收紧"),
+    ("strategy", "1. 护城河：无形资产 | 窄 | 甲\n- **五力**: 替代品威胁 | 中 | 中性 | 乙"),
+])
+def test_标记不破坏解析_按去标记副本读(tmp_path, name, text):
+    from ir_agent import escalation as E
+    from ir_agent import fieldview  # noqa: F401
+    import sys
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
+    mod = {"strategy": "strategy", "macro_view": "macro_view"}[name]
+    M = __import__(f"ir_agent.{mod}", fromlist=["parse"])
+    corpus = None
+    plain = M.parse(text, corpus).summary()
+    d = E.Dispute("五力", "x", (1,), anchor="x")
+
+    def run():
+        v = M.parse(text, corpus)
+        v.review = ReviewResult(verdicts=[], rounds=3, fingerprint="")
+        from ir_agent import review_loop as RL
+        v.disputes = [d]
+        v.loop = RL.LoopResult(view=None, draft=text, review=v.review, rounds=[RL.LoopRound(1, text, text)],
+                               disputes=[d], escalated=True)
+        v.rounds = [RL.LoopRound(1, text, text)]
+        return v
+    view, st = full._qual_module(tmp_path, prefix=name, label="战略分析", corpus=_Corpus("a"),
+                                 parse=lambda raw: M.parse(raw, corpus), facts=lambda v: [], run=run)
+    assert "【待人工裁决" in (tmp_path / f"{name}.md").read_text(encoding="utf-8")
+    assert view.summary() == plain
+    assert "尚未定论" in full._marked_summary(view)
+    # 重跑读回路径：标记写在行尾，按去标记副本解析
+    first, _, rest = text.partition("\n")
+    (tmp_path / f"{name}.md").write_text(first + MARK + ("\n" + rest if rest else ""), encoding="utf-8")
+    view2, st2 = full._qual_module(tmp_path, prefix=name, label="战略分析", corpus=_Corpus("a"),
+                                   parse=lambda raw: M.parse(raw, corpus), facts=lambda v: [],
+                                   run=lambda: pytest.fail("不调模型"))
+    assert st2["state"] == "待人工裁决"
+    assert view2.summary() == plain
