@@ -148,9 +148,12 @@ class CatalogEntry:
 
 
 def catalog_label(key: str) -> str:
-    """事实目录里的中文名：登记表优先，美股分部键按轴与成员生成，其余原样。"""
+    """事实目录里的中文名：登记表优先，A 股分部与产销量键、美股分部键按键文本生成，其余原样。"""
     if key in LABELS:
         return LABELS[key]
+    from ir_agent.sources import segments
+    if (lab := segments.label(key)):
+        return lab
     from ir_agent.sources.xbrl_instance import label as seg_label
     if (lab := seg_label(key)):
         return lab
