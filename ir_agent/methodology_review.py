@@ -518,22 +518,41 @@ def _feedback(n: int, res: ReviewResult) -> str:
     return "\n".join(lines)
 
 
-_NUM_LINE = re.compile(r"^\s*(?:常量|因子)\s*[:：]")
+_REF_ANY = re.compile(r"\[\[[^\]]*\]\]")
+
+
+def _checked_fields(line: str) -> str:
+    """一行里要核数字的那部分文本（spec 5.6：「`常量:` 行的数值，以及 `因子:` 数据线索里的数字」）。
+
+    行首前缀（列表符号、编号、加粗、反引号）与解析器同一套（`methodology._FACTOR/_CONST`）。
+    - `因子: 短名 | 完整名 | 单位 | 数据线索 | 检索词`：只核**数据线索**（名称、单位、检索词里的
+      「28nm」之类是名字不是数据，提出者无从「找到」它）；
+    - `常量: 名字 | 数值 | 出处`：核**数值与出处**两栏（数值本身，以及出处里引用的数）；名字不核。
+    不是这两类行、或字段不够，返回空串。"""
+    from ir_agent import methodology as M
+
+    if (h := M._FACTOR.search(line)):
+        parts = M._fields(h.group(1))
+        return parts[3] if len(parts) > 3 else ""
+    if (h := M._CONST.search(line)):
+        parts = M._fields(h.group(1))
+        return " | ".join(parts[1:3])
+    return ""
 
 
 def code_issues(draft: str, hay: str) -> list[Verdict]:
     """`常量:`、`因子:` 行里的数字，对照年报全文 + 语料文档原文（spec 5.6、5.6a）。
 
-    只核这两类行（公式里的 100、期数等不是外部数据）；占位符 `[[key@期间]]` 先剥掉，
+    字段范围见 `_checked_fields`；公式里的 100、期数等不核。占位符 `[[key@期间]]` 先剥掉，
     期间标签不当数字。每行最多一条，标题带句号，保证同轮唯一。没有数字的行不产生结论。"""
     from ir_agent import numcheck
 
     out: list[Verdict] = []
     sources = [hay] if hay else []
     for k, sent in enumerate(S.split(draft), 1):
-        if not _NUM_LINE.match(sent.text):
+        text = _REF_ANY.sub("", _checked_fields(sent.text))
+        if not text.strip():
             continue
-        text = _REF_ANY.sub("", sent.text)
         issues = numcheck.check(text, sources, sentence_id=k)
         if issues:
             out.append(Verdict(
@@ -542,9 +561,6 @@ def code_issues(draft: str, hay: str) -> list[Verdict]:
                 suggest="数字照抄年报或语料里的原数，或换成账本占位符 [[key@期间]]，或删去这个数字",
                 sentences=(k,), origin="code"))
     return out
-
-
-_REF_ANY = re.compile(r"\[\[[^\]]*\]\]")
 
 
 def propose_and_review(proposer, judge, *, industry: str, code: str,

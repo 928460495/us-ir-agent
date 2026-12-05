@@ -221,8 +221,7 @@ class TestRounds:
         assert rounds[0].review is not None, "能读数的稿子照常送审核者，代码致命并入本轮"
 
     def test_因子行数字也核_公式行不核_无数字的行不产生结论(self):
-        raw = CHANGE.replace("本司市占率（占全行业规模，非公司内部占比）同比增速",
-                             "本司市占率同比增速（2025 年 9999 点）")
+        raw = CHANGE.replace("[[company.market_share_delta]]", "年报称 9999 点")
         _, _, rounds, _ = _run(_Proposer(raw, raw, raw), Judge())
         subs = [v.subject for v in rounds[0].code]
         assert subs == ["S2 数字核对"], "只有含数字且找不到的因子行；公式里的 100、常量里的 78 不报"
@@ -232,6 +231,43 @@ class TestRounds:
                              "[[company.market_share_delta@2025FY]]")
         _, res, rounds, _ = _run(_Proposer(raw), Judge())
         assert rounds[0].code == [] and res.rounds == 1
+
+    def test_带列表前缀_加粗_编号的常量与因子行也核数字(self):
+        raw = ("模式: 变化\n"
+               "**因子**: 份额增速 | 本司市占率同比增速 | 变化率 | 线索里有 9999 点 | 市场份额\n"
+               "因子: 行业增速 | 行业增速 | 变化率 | Prismark | Prismark\n"
+               "- 常量: 上期稼动率 | 8888% | 年报\n"
+               "1. 常量: 另一个 | 78% | 年报\n"
+               "公式: 营收 = 上期(营收) × (1 + 行业增速) × (1 + 份额增速)\n"
+               "公式: 毛利率 = 基期(毛利率) + 份额增速 / 100\n")
+        _, _, rounds, _ = _run(_Proposer(raw, raw, raw), Judge(), themes=[])
+        assert sorted(v.subject for v in rounds[0].code) == ["S2 数字核对", "S4 数字核对"]
+
+    def test_因子行只核数据线索_名称单位检索词里的数字不核(self):
+        base = ("模式: 变化\n"
+                "因子: 先进制程占比 | 28nm及以下制程收入占比变化 | 3个月环比 | 年报 | 28nm 制程\n"
+                "因子: 行业增速 | 行业增速 | 变化率 | Prismark | Prismark\n"
+                "公式: 营收 = 上期(营收) × (1 + 行业增速) × (1 + 先进制程占比)\n"
+                "公式: 毛利率 = 基期(毛利率) + 先进制程占比 / 100\n")
+        _, _, rounds, _ = _run(_Proposer(base), Judge(), themes=[])
+        assert rounds[0].code == []
+        bad = base.replace("| 年报 | 28nm", "| 年报称先进制程占比 7777 | 28nm")
+        _, _, rounds, _ = _run(_Proposer(bad, bad, bad), Judge(), themes=[])
+        assert [v.subject for v in rounds[0].code] == ["S2 数字核对"]
+        assert "7777" in rounds[0].code[0].why and "28" not in rounds[0].code[0].why
+
+    def test_常量行只核数值与出处两栏_名称里的数字不核(self):
+        raw = CHANGE.replace("常量: 上期稼动率 |", "常量: 稼动率28nm |")
+        _, _, rounds, _ = _run(_Proposer(raw), Judge())
+        assert rounds[0].code == []
+
+    def test_第三轮改好也通过_不升级(self):
+        """原 test_第四轮改好也算通过 在 3 轮上限下的对应：第 3 轮才改好 = 通过，不升级。"""
+        F = {"模式": "致命"}
+        j = Judge(F, F, {}, sentences={"模式": (1,)})
+        m, res, rounds, disputes = _run(_Proposer(CHANGE, FIX_MODE, FIX_MODE), j)
+        assert res.rounds == 3 and not res.fatal() and len(rounds) == 3
+        assert disputes == [] and not m.loop.escalated
 
     def test_补丁给常量行补句号后仍能读数(self):
         p = _Proposer(CHANGE, "改 S6: 常量: 上期稼动率 | 78% | 年报「产能利用率约78%」")
@@ -320,6 +356,7 @@ class TestJudgeRawSaved:
         _, res, rounds, _ = _run(_Proposer(CHANGE), Once())
         md = AR.rounds_markdown(rounds, title="方法论预研", author="提出者")
         assert "审核者原文（第 1 次作答）" in md and "审核者原文（第 2 次作答）" in md
+        assert "没有给出结论" in md.split("审核者原文（第 2 次作答）")[0]
 
     def test_未完成时_三次原文都落盘(self):
         with pytest.raises(R.ReviewStop) as e:

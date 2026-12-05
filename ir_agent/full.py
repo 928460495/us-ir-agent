@@ -2004,6 +2004,7 @@ FAILED_RAW = "assumptions_failed_raw.txt"
 # 撰写被驳回时最后一稿的落盘名。两个阶段各一个 —— 同一个目录，同名就会
 # 把另一阶段的证据冲掉（与 debate.md / debate_report.md 同一处理）。
 DRIVERS_FAILED_RAW = "drivers_failed_raw.md"
+DRIVERS_DISPUTED_MD = "drivers_disputed.md"   # 有争议时的可读稿（to_markdown 格式，改后存为 drivers.md）
 # 方法论审核（子项目二）：最后一轮逐项结论与指纹；每一轮的完整记录。
 DRIVERS_REVIEW_JSON = "drivers_review.json"
 DRIVERS_ROUNDS_MD = "drivers_rounds.md"
@@ -2534,6 +2535,8 @@ def _stop_for_manual(code: str, r, as_of: date, out: Path, arts: dict,
     low = round_.lower()
     cmd = (f"python -m ir_agent {code} --year {r.period[:4]} "
            f"--brief {out} --verified-by <名字>")
+    base = (f"{out}/{DRIVERS_DISPUTED_MD}" if (out / DRIVERS_DISPUTED_MD).exists()
+            else f"{out}/{DRIVERS_FAILED_RAW}")
     print(f"\n多空辩论{round_} 未完成。最后一稿与待填模板已落盘：\n"
           f"  {out}/stance_{low}_failed_raw.md\n"
           f"  {out}/stance_{low}.template.json\n\n"
@@ -2727,18 +2730,21 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
         raise MethodologyStop(_methodology_api_failed(e)[1]) from e
     from ir_agent import escalation, review_loop
     (out / DRIVERS_ROUNDS_MD).write_text(_methodology_rounds_md(rounds), encoding="utf-8")
-    (out / DRIVERS_REVIEW_JSON).write_text(MR.dump_review(review), encoding="utf-8")
     (out / "drivers_loop.json").write_text(review_loop.dump(m.loop), encoding="utf-8")
     if disputes:
-        # spec 5.5：方法论分解式有争议 → 当场停下，附争议记录路径；人改 drivers.md 并签名后
-        # 重跑 --brief。不写 drivers.md：重跑会把已有的 drivers.md 当成人已确认的版本读回。
+        # spec 5.5：方法论分解式有争议 → 当场停下，附争议记录路径。
+        # **不写 drivers_review.json**：未改动的争议稿指纹会对上，读回时被当成「已审核」，
+        # 致命项在门② 消失。**不写 drivers.md**：重跑会把它当成人已确认的版本读回。
+        # 可读的争议稿落成 `to_markdown` 格式（含「分解式原始定义」代码块）供人改后存为 drivers.md。
         record = escalation.write_record(out, "驱动因子分解", disputes)
-        dumped = _dump_refused(out, m.loop.draft, DRIVERS_FAILED_RAW)
+        disputed = out / DRIVERS_DISPUTED_MD
+        disputed.write_text(methodology.to_markdown(m), encoding="utf-8")
         raise MethodologyStop(
             f"方法论分解式经三轮审核与升级仍有 {len(disputes)} 项争议未解决，交人工裁决 —— "
-            f"争议记录：{record}；各轮记录：{out / DRIVERS_ROUNDS_MD}"
-            + (f"；撰写者第 3 轮稿：{dumped}" if dumped else "")
-            + "。请据此改写分解式（改后存为 drivers.md 并签名）后重跑 --brief")
+            f"请按争议记录 {record} 逐项裁决，改 {disputed}（撰写者第 3 轮稿），"
+            f"存为 {out / DRIVERS_MD} 后重跑 --brief（签名即为确认）；"
+            f"各轮记录：{out / DRIVERS_ROUNDS_MD}")
+    (out / DRIVERS_REVIEW_JSON).write_text(MR.dump_review(review), encoding="utf-8")
 
     # ── 两段标注（都不阻断）─────────────────────────────────────
     # **没有辩论① 的结论就不做覆盖标注。** spec 对 `theme_coverage` 写的是
@@ -2830,7 +2836,10 @@ def _stop_for_methodology(code: str, r, as_of: date, out: Path, arts: dict,
            f"--brief {out} --verified-by <名字>")
     print(f"\n方法论预研停下：{why}\n\n"
           f"  ① 原样重试（重新预研）\n     {cmd}\n\n"
-          f"  ② 人工给出分解式：以 {out}/{DRIVERS_FAILED_RAW} 为底稿改好，存为 "
+          f"  ② 人工给出分解式：以 {base} 为底稿改好"
+          + ("" if "disputed" in base else
+             "（这是未能解析的原始文本：要按 drivers.md 的格式，写进「分解式原始定义」标题下的代码块）")
+          + f"，存为 "
           f"{out}/{DRIVERS_MD}（各轮审核意见见 {out}/{DRIVERS_ROUNDS_MD}），再跑\n"
           f"     {cmd}\n     签名即为确认，不再送审。\n", file=sys.stderr)
     skipped.append(why)

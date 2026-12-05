@@ -50,7 +50,8 @@ def test_有争议时当场停下_消息带争议记录路径_落盘三份记录
     assert loop["escalated"] and [d["item"] for d in loop["disputes"]] == ["模式"]
     assert (tmp_path / full.DRIVERS_ROUNDS_MD).read_text(encoding="utf-8").count("## 第 ") == 3
     assert not (tmp_path / full.DRIVERS_MD).exists(), "有争议不写 drivers.md，免得重跑时被当成人已确认"
-    assert (tmp_path / full.DRIVERS_FAILED_RAW).exists(), "最后一稿落盘，供人改"
+    assert (tmp_path / "drivers_disputed.md").exists(), "可读的最后一稿落盘，供人改"
+    assert not (tmp_path / full.DRIVERS_FAILED_RAW).exists(), "failed_raw 只给读不出的稿子"
 
 
 def test_无争议时照旧落盘_另写drivers_loop_json(tmp_path, monkeypatch):
@@ -72,3 +73,29 @@ def test_审核者答不全_停下_各轮记录能渲染循环轮次(tmp_path, m
                                    judge=Judge(skip={("模式", "模式")}))
     assert "审核者原文" in (tmp_path / full.DRIVERS_ROUNDS_MD).read_text(encoding="utf-8")
     assert (tmp_path / full.DRIVERS_FAILED_RAW).read_text(encoding="utf-8").startswith("模式")
+
+
+def test_争议后按消息操作可续跑_读回不退回两标量_不调模型_视为人工确认(tmp_path, monkeypatch):
+    """复核发现：消息让人以 drivers_failed_raw.md（原始提出者文本）为底稿存成 drivers.md，
+    读回时找不到「分解式原始定义」标记 → 退回两标量。争议时落盘的文件必须是 to_markdown 格式，
+    且不写 drivers_review.json（否则未改动的稿子指纹对得上，致命项在门② 消失）。"""
+    from ir_agent import full
+    _setup(monkeypatch)
+    w = _Writer(DSL, "改 S1: 模式: 水平", "改 S1: 模式: 水平")
+    j = Judge({"模式": "致命"}, sentences={"模式": (1,)})
+    with pytest.raises(full.MethodologyStop) as e:
+        full._research_methodology("600584", _R(), tmp_path, w, judge=j)
+    msg = str(e.value)
+    disputed = tmp_path / "drivers_disputed.md"
+    assert str(disputed) in msg and disputed.exists()
+    assert "争议记录_驱动因子分解.md" in msg and "drivers.md" in msg
+    assert not (tmp_path / full.DRIVERS_REVIEW_JSON).exists()
+    assert "drivers_failed_raw" not in msg, "可读的争议稿不再指向 raw 文件"
+    # 人照做：另存为 drivers.md，重跑
+    (tmp_path / full.DRIVERS_MD).write_text(disputed.read_text(encoding="utf-8"), encoding="utf-8")
+
+    def boom(prompt):
+        raise AssertionError("读回路径不得调用模型")
+    m, note = full._research_methodology("600584", _R(), tmp_path, boom, judge=boom)
+    assert m is not None and m.model.mode == "水平"
+    assert "经人工修改" in note
