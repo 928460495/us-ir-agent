@@ -362,7 +362,7 @@ def _track_macro(code: str, r, as_of: date, out: Path, client, md: dict, pr: dic
     f = out / "macro_view.md"
     if not f.exists():
         return []
-    view = MV.parse(f.read_text(encoding="utf-8"))
+    view = MV.parse(escalation.MARKER_RE.sub("", f.read_text(encoding="utf-8")))
     if not view.tracks:
         return []
     done = MT.load(out / MT.TRACK_JSON, None)

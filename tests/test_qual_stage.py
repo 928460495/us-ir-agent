@@ -341,9 +341,6 @@ def test_仍有标记的拒绝信息与争议记录页脚都提示重跑analyse(
 ])
 def test_标记不破坏解析_按去标记副本读(tmp_path, name, text):
     from ir_agent import escalation as E
-    from ir_agent import fieldview  # noqa: F401
-    import sys
-    sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
     mod = {"strategy": "strategy", "macro_view": "macro_view"}[name]
     M = __import__(f"ir_agent.{mod}", fromlist=["parse"])
     corpus = None
