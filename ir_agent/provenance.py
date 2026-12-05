@@ -17,7 +17,7 @@ from ir_agent.sources.external import norm
 _CITE = re.compile(r"「([^「」]+)」\s*(?:——|—|--)\s*([^「」\n。；;]*)")
 _URL = re.compile(r"https?://[^\s，。；、）)」》\"'<>]+")
 _TITLE = re.compile(r"《([^《》]+)》")
-_ANNUAL = re.compile(r"年报|10-?K", re.I)
+_ANNUAL = re.compile(r"(?:本期|公司)?(?:年报|10-?K)", re.I)
 
 
 @dataclass
@@ -50,13 +50,17 @@ def _resolve_one(quote: str, source: str, corpus, annual: str, as_of: date):
     doc = None
     url = _URL.search(source)
     if url:
+        # 写了 URL 就只认 URL：对不上已取回的文档即「出处不存在」，不退回逐字反查
         doc = _by_url(url.group(0), corpus)
+        if doc is None:
+            return None, False, [f"出处不存在：{url.group(0)}"]
     if doc is None:
         for t in _TITLE.findall(source):
             doc = _by_title(t, corpus)
             if doc is not None:
                 break
-    if doc is None and _ANNUAL.search(source):
+    if (doc is None and not _TITLE.search(source)
+            and _ANNUAL.fullmatch(source.strip())):
         doc = SimpleNamespace(text=annual or "", title="年报", published=None,
                               url="", doc_id="年报")
     if doc is None:

@@ -49,3 +49,17 @@ def test_只挂占位符_无出处无问题():
 def test_多处引用合并():
     r = P.resolve("「库存下降」——https://x.com/a；「随便」——《不存在的东西》", C(A), as_of=AS_OF)
     assert r.docs == [A] and len(r.problems) == 1
+
+
+def test_虚构标题含年报不得冒充本期年报():
+    r = P.resolve("「随便」——某机构《虚构公司2025年报点评》", C(A), annual="全年收入", as_of=AS_OF)
+    assert r.problems and r.problems[0].startswith("出处不存在：") and r.docs == []
+
+def test_本期年报与10K裸词仍可用():
+    for s in ("年报", "本期年报", "10-K", "公司年报"):
+        r = P.resolve(f"「收入」——{s}", C(A), annual="全年收入增长", as_of=AS_OF)
+        assert r.problems == [] and r.docs[0].title == "年报", s
+
+def test_未知URL不退回逐字反查():
+    r = P.resolve("「库存下降」——https://x.com/zzz", C(A), as_of=AS_OF)
+    assert r.docs == [] and r.problems[0].startswith("出处不存在：") and "https://x.com/zzz" in r.problems[0]
