@@ -15,7 +15,7 @@ _CN_END = "。！？"
 _OPEN = "「“"
 _CLOSE = "」”"
 _TAIL = "。！？」”)）"
-_URL = re.compile(r"https?://\S+")
+_URL = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
 _LABEL = re.compile(r"\[S\d+\] ?")
 _QUOTES = "「」“”\"'‘’"
 
@@ -38,18 +38,17 @@ def split(text: str) -> list[Sent]:
     i = 0
     start = 0  # 当前句起点
     quote = 0
-    bracket = False
 
     def emit(end: int) -> int:
         """以 text[start:end] 为一句，吞掉其后的空白；返回新起点。"""
-        nonlocal quote, bracket
+        nonlocal quote
         raw = text[start:end]
         body = raw.rstrip()
         j = end
         while j < n and text[j].isspace():
             j += 1
         sep = raw[len(body):] + text[end:j]
-        quote, bracket = 0, False
+        quote = 0
         if not body and out:
             out[-1].sep += sep
         elif not body:
@@ -62,19 +61,14 @@ def split(text: str) -> list[Sent]:
         c = text[i]
         m = _URL.match(text, i) if c in "hH" else None
         if m:
-            i = m.end()
+            i = max(i + 1, len(text[:m.end()].rstrip(".")))
             continue
         if text.startswith("[[", i):
-            bracket = True
-            i += 2
-            continue
-        if bracket:
-            if text.startswith("]]", i):
-                bracket = False
-                i += 2
-            else:
-                i += 1
-            continue
+            eol = text.find("\n", i)
+            close = text.find("]]", i + 2, n if eol < 0 else eol)
+            if close >= 0:  # 同一行内闭合才保护；否则当普通文本
+                i = close + 2
+                continue
         if c == "\n":
             new = emit(i)
             if new != start or out:
@@ -171,6 +165,14 @@ class Applied:
     touched: set[int] = field(default_factory=set)
 
 
+def _has_end(t: str) -> bool:
+    """文本（忽略末尾收口引号括号）是否以句末标点结尾。"""
+    t = t.rstrip()
+    while t and t[-1] in "」”)）":
+        t = t[:-1]
+    return bool(t) and t[-1] in "。！？.!?"
+
+
 def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: bool) -> Applied:
     sents = split(text)
     n = len(sents)
@@ -199,6 +201,9 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
         else:
             rejected.append(f"{desc}：未知操作")
 
+    def fix(t: str) -> str:
+        return t if _has_end(t) or not t.strip() else t + "。"
+
     chunks: list[tuple[int | None, str]] = []  # (原句号或 None, 文本)
     touched: set[int] = set()
     for k, s in enumerate(sents, 1):
@@ -207,14 +212,15 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
             chunks.append((k, s.text + s.sep))
         elif p.op == "改":
             touched.add(k)
-            chunks.append((k, p.text + s.sep))
+            chunks.append((k, fix(p.text) + s.sep))
         else:
             touched.add(k)
         for a in adds.get(k, []):
-            chunks.append((None, a.text + s.sep))
+            chunks.append((None, fix(a.text) + s.sep))
     for a in tail:
         sep = sents[-1].sep if sents else ""
-        chunks.append((None, a.text + sep))
+        lead = "\n" if sents and not sep and not _has_end(sents[-1].text) else ""
+        chunks.append((None, lead + fix(a.text) + sep))
 
     new_text = "".join(c for _, c in chunks)
     spans: list[tuple[int, int, int | None]] = []

@@ -70,3 +70,44 @@ def test_改前改后对照():
     assert "改前" in out and "改后" in out
     assert "乙。" in out and "新乙。" in out
     assert "S3→" in out and "S1→S1" in out
+
+
+def _unnamed_kept(old, a, unnamed):
+    o = S.split(old)
+    n = [s.text for s in S.split(a.text)]
+    for k in unnamed:
+        assert len(a.old_to_new[k]) == 1
+        assert n[a.old_to_new[k][0] - 1] == o[k - 1].text
+
+
+def test_改写无句末标点补句号_未点名句不被吞():
+    old = "甲。乙。丙。"
+    a = S.apply(old, [S.Patch("改", 2, "新乙")], named={2}, allow_append=False)
+    assert a.text == "甲。新乙。丙。" and a.old_to_new == {1: [1], 2: [2], 3: [3]}
+    _unnamed_kept(old, a, [1, 3])
+
+
+def test_增在某句后无句末标点补句号():
+    old = "甲。乙。丙。"
+    a = S.apply(old, [S.Patch("增", 1, "插入")], named={1}, allow_append=False)
+    assert a.text == "甲。插入。乙。丙。" and a.old_to_new == {1: [1], 2: [3], 3: [4]}
+    _unnamed_kept(old, a, [1, 2, 3])
+
+
+def test_增末尾接在无句号格式行后另起一行():
+    old = "因子: 出货量\n常量: 0.3"
+    a = S.apply(old, [S.Patch("增", None, "尾。")], named=set(), allow_append=True)
+    assert a.text == "因子: 出货量\n常量: 0.3\n尾。" and a.old_to_new == {1: [1], 2: [2]}
+    _unnamed_kept(old, a, [1, 2])
+
+
+def test_URL后紧跟中文标点仍断句():
+    ss = S.split("详见https://a.com/x.html。下一句。再一句。")
+    assert [s.text for s in ss] == ["详见https://a.com/x.html。", "下一句。", "再一句。"]
+
+
+def test_未闭合双方括号不吞后文():
+    t = "甲。[[a.b 乙。\n丙。丁。"
+    ss = S.split(t)
+    assert [s.text for s in ss] == ["甲。", "[[a.b 乙。", "丙。", "丁。"]
+    assert "".join(s.text + s.sep for s in ss) == t
