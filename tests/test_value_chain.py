@@ -46,7 +46,7 @@ def _out(links=None, powers=None, size=True):
         f"环节: 本环节 | 白酒酿造与灌装 | 本公司所处环节 | 「{Q_UP}」",
         f"环节: 下游 | 经销商与终端 | 先款后货 | 「{Q_DOWN}」"]
     powers = powers if powers is not None else ["议价: 上游 | 强", "议价: 下游 | 强"]
-    s = [f"行业规模: 规模以上白酒企业营业收入 | 7803 | 亿元 | 2025FY | 「{Q_SIZE}」——甲证券《白酒行业深度》"] if size else []
+    s = [f"行业规模: 规模以上白酒企业营业收入 | 7803 | 亿元 | 2025FY | 「{Q_SIZE}」"] if size else []
     return "\n".join([*links, *powers, *s])
 
 

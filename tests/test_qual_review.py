@@ -189,8 +189,9 @@ def test_规则共用段_四级定义_依据_账本外数字_格式():
     r = Q.make_rules("战略分析", "- 五力：……")
     for s in ("通过", "提醒", "致命", "待采集", "逻辑完全无法支撑结论", "转述",
               "描述里的数字", "建议：", "补充：", "- 五力：……",
-              "句：S3,S7", "代码不核单位", "逐字可核", "隔离墙"):
+              "句：S3,S7", "代码不核单位", "逐字可核"):
         assert s in r, s
+    assert "隔离墙" not in r, "隔离墙属于子项目 B，不在共用审核规则里"
 
 
 def test_补丁补上的句号不进模块读数():
@@ -353,3 +354,34 @@ def test_ReviewStop带轮记录可渲染():
         _run(_Writer("项: a"), Judge(skip={("自洽", "三部分")}))
     md = AR.rounds_markdown(e.value.rounds, title="战略分析审核", author="撰写者")
     assert "审核：未完成" in md and "项: a" in md
+
+
+class TestCitationForms:
+    """转述、无出处的裸引文：能在资料里找到的数字，不得被判成找不到。"""
+    DOCS = _C(_D("甲证券：白酒行业深度", "2025年规模以上白酒企业营业收入7803亿元。", "p1"))
+
+    def test_转述行的数字在被引文章里_无致命(self):
+        d = "行业规模: 营业收入 | 7803 | 亿元 | 2025FY | 转述：综合 甲证券《白酒行业深度》"
+        assert _issues(d, corpus=self.DOCS) == []
+
+    def test_裸引文逐字在资料里_无致命(self):
+        assert _issues("行业规模: 7803 | 「营业收入7803亿元」", corpus=self.DOCS) == []
+
+    def test_转述标题不存在_出处不存在(self):
+        out = _issues("规模 | 转述：综合 甲证券《白酒行业深度研究》 7803", corpus=self.DOCS)
+        assert [v.subject for v in out] == ["S1 出处"] and "出处不存在" in out[0].why
+
+    def test_提示_没有任何引用(self):
+        out = _issues("增长 15%", corpus=self.DOCS)
+        assert "本句没有外部出处" in out[0].why
+        assert "引文缺" not in out[0].why and "只挂占位符" not in out[0].why
+
+    def test_提示_引文缺出处且逐字找不到(self):
+        out = _issues("规模 | 「营业收入9999亿元」", corpus=self.DOCS)
+        assert "引文缺「——出处」，且逐字找不到" in out[0].why
+        assert "本句没有外部出处" not in out[0].why
+
+    def test_提示_只挂占位符(self):
+        out = _issues("增长 15% [[g@2025FY]]", corpus=self.DOCS)
+        assert "只挂占位符的句子不能写字面数字" in out[0].why
+        assert "本句没有外部出处" not in out[0].why

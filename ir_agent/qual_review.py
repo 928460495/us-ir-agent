@@ -67,7 +67,7 @@ _LEVELS_TEXT = """**四级结论**（只能用这四个词）：
 
 def make_rules(subject: str, what_to_judge: str) -> str:
     """审核规则提示词：各模块只写「每类判什么」，其余三个模块共用（四级定义、依据、
-    数字与算式、描述里的数字、隔离墙、作答格式、补充）。说明一律用「类别名：」，不写成 `- [类别]` —— 那会被
+    数字与算式、描述里的数字、作答格式、补充）。说明一律用「类别名：」，不写成 `- [类别]` —— 那会被
     当成要作答的条目（子项目二的教训）。"""
     return f"""你是研究总监，正在审核一份**{subject}**稿子能不能用。你不直接改写，而是逐项
 给结论、理由与修改建议 —— 有一项「致命」，撰写者就要按你的建议重写。代码不做判定：它
@@ -85,9 +85,6 @@ def make_rules(subject: str, what_to_judge: str) -> str:
 {RP.REVIEW_NUMBERS}
 **描述里的数字**：描述会原样进入后续的辩论、简报与研报撰写，那里只允许占位符。描述里的
 数字即使出处对得上，也判提醒，建议改成占位符或不带数字的说法；出处找不到的，代码已判致命。
-
-**隔离墙**：稿子里出现现价、市值、估值倍数、一致预期、评级、目标价，或用「市场已充分定价」
-「估值偏高」替代分析的，判致命。
 
 {RP.REVIEW_FORMAT}
 补充可以不写；补充判致命同样会退回修改。
@@ -209,6 +206,7 @@ def code_issues_for(draft: str, *, corpus, annual: str, ledger, as_of) -> list[V
     （只挂占位符的句子里写字面数字，视为找不到）。每句每类最多一条，标题带句号，保证同轮
     内唯一（升级时按标题追踪）。没有研究时点（`as_of` 为空）不核。"""
     from ir_agent import numcheck, provenance
+    from ir_agent.citation import REF_RE
 
     if as_of is None:
         return []
@@ -226,7 +224,14 @@ def code_issues_for(draft: str, *, corpus, annual: str, ledger, as_of) -> list[V
         issues = numcheck.check(sent.text, sources, sentence_id=k)
         if issues:
             why = "；".join(f"{i.kind}：{i.detail}" for i in issues)
-            hint = "" if r.docs else "（本句没有外部出处，只挂占位符的句子不能写字面数字）"
+            if r.docs:
+                hint = ""
+            elif provenance._BARE.search(sent.text):
+                hint = "（引文缺「——出处」，且逐字找不到：请补上「——出处」，或改成资料里的原话）"
+            elif REF_RE.search(sent.text):
+                hint = "（只挂占位符的句子不能写字面数字）"
+            else:
+                hint = "（本句没有外部出处）"
             out.append(Verdict("代码", f"S{k} 数字核对", "致命", why + hint,
                                suggest="数字照抄所引出处里的原数，或换成账本占位符 "
                                        "[[key@期间]]，或删去这个数字；算式的操作数也要照抄",
