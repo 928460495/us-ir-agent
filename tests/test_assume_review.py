@@ -15,7 +15,7 @@ from ir_agent.stance import Balance
 from judge_stub import Judge, items
 
 AS_OF = date(2026, 10, 15)
-BODY = "行业需求结构性向上，份额温和扩张。"
+BODY = "行业需求结构性向上，份额温和扩张。提价使毛利率上半年提升 5.47 个百分点。"
 JUDG = {"g_stats": (), "gm_stats": ()}
 LABELS = ["2026E", "2027E"]
 
@@ -57,8 +57,14 @@ class _Filler:
         return self.outs[min(len(self.prompts), len(self.outs)) - 1]
 
 
+def _row(i: int, **kw) -> str:
+    """`_draft(**kw)` 的第 i 行（句号 S{i}：每行一句，行内没有句号）。"""
+    return _draft(**kw).splitlines()[i - 1]
+
+
 def _run(filler, judge, **kw):
-    return AR.fill_and_review(filler, judge, judg=JUDG, labels=LABELS, context="上下文",
+    return AR.fill_and_review(filler, judge, judg=kw.pop("judg", JUDG), labels=LABELS,
+                              context="上下文",
                               ledger=_ledger(), body=BODY, as_of=AS_OF, code="600183",
                               decomps=kw.pop("decomps", MODEL),
                               base_margin=D("0.2647"), **kw)
@@ -117,24 +123,35 @@ class TestRounds:
         assert res.rounds == 1 and len(rounds) == 1 and a.judge_review is res
         assert a._m() is MODEL or a.model is MODEL
 
-    def test_致命即退回_建议交给填写者_第二轮通过(self):
-        f = _Filler(_draft(gm_bull="0.0547"), _draft())
-        j = Judge({("取值", "提价（提价传导）"): "致命"}, {})
+    def test_致命即退回_建议交给填写者_第二轮只出补丁通过(self):
+        """统一循环：第 2 轮撰写者只按点名的句号出补丁（spec 5.3）。"""
+        f = _Filler(_draft(gm_bull="0.0547"), "改 S3: " + _row(3))
+        j = Judge({("取值", "提价（提价传导）"): "致命"}, {},
+                  sentences={("取值", "提价（提价传导）"): (3,)})
         a, res, rounds = _run(f, j)
         assert res.rounds == 2 and rounds[0].review.fatal()
         assert "建议：改取值提价（提价传导）" in f.prompts[1]
+        assert "[S3]" in f.prompts[1], "第 2 轮提示词带编了句号的当前稿"
         key = next(f.key for f in MODEL.factors if f.short == "提价")
         assert next(r.bull for r in a.rows if r.factor_key == key and r.year == 1) \
-            == D("5.47"), "采用的是重填后的第二稿"
+            == D("5.47"), "采用的是套用补丁后的第二稿"
 
-    def test_三轮仍有致命停下_带着最后一稿(self):
-        with pytest.raises(AR.ReviewStop, match="3 轮未通过.*致命 1 条") as e:
-            _run(_Filler(_draft()), Judge({("后果", "营收路径"): "致命"}))
-        assert len(e.value.rounds) == 3 and e.value.last is not None
+    def test_三轮仍致命_升级后仍致命_停下并带争议(self):
+        """spec 5.5：判断项有争议 → 当场停下，`ReviewStop.disputes` 带争议列表。"""
+        j = Judge({("后果", "营收路径"): "致命"}, sentences={("后果", "营收路径"): (1,)})
+        with pytest.raises(AR.ReviewStop, match="三轮.*1 项争议") as e:
+            _run(_Filler(_draft(), "改 S1: " + _row(1)), j)
+        s = e.value
+        assert s.disputed is True
+        assert [(d.kind, d.item) for d in s.disputes] == [("后果", "营收路径")]
+        assert len(s.rounds) == 3 and s.last is not None and s.last.rows
+        assert s.loop.escalated is True
 
     def test_审核者答不全就停下_不当通过(self):
-        with pytest.raises(AR.ReviewStop, match="审核未完成"):
+        with pytest.raises(AR.ReviewStop, match="审核未完成") as e:
             _run(_Filler(_draft()), Judge(skip={("后果", "营收路径")}))
+        assert e.value.disputed is False and e.value.last is not None, \
+            "停下时 last 是读得出的最后一稿（AssumptionSet），供人改"
 
     def test_补答不消耗填写者轮数(self):
         class Once(Judge):
@@ -145,35 +162,97 @@ class TestRounds:
         _, res, rounds = _run(f, j)
         assert len(j.prompts) == 2 and len(f.prompts) == 1 and res.rounds == 1
 
-    def test_审核通过但算不下去就停下_写明哪里(self):
-        """缺第 2 年：代码不驳回，审核者却放行了 —— 停下，如实说明算不下去。"""
-        with pytest.raises(AR.ReviewStop, match="审核已通过，但无法计算.*缺第 \\[2\\] 年"):
-            _run(_Filler(_draft(year2=False)), Judge())
+    def test_审核通过但合成失败_成为代码致命并计轮(self):
+        """缺第 2 年：代码算不下去。旧行为是审核通过后直接 ReviewStop「已通过，但无法计算」；
+        现在是代码致命项「合成失败」，计一轮、退回补丁、可以改好通过（spec 5.6a）。"""
+        fix = "\n".join("增 末尾: " + x for x in _draft().splitlines()[4:])
+        f = _Filler(_draft(year2=False), fix)
+        a, res, rounds = _run(f, Judge())            # 审核者每轮都放行
+        assert res.rounds == 2 and len(rounds) == 2
+        v = next(v for v in rounds[0].code if v.subject == "合成失败")
+        assert (v.kind, v.level, v.origin) == ("代码", "致命", "code")
+        assert "缺第 [2] 年" in v.why
+        assert "合成失败" in f.prompts[1], "反馈把代码致命项交给撰写者"
+        assert a.facts.blocking == [] and len(a.rows) == 8
+
+    def test_合成失败也走升级_三轮不好就停下带争议(self):
+        with pytest.raises(AR.ReviewStop) as e:
+            _run(_Filler(_draft(year2=False), "增 末尾: " + _row(5)), Judge())
+        assert e.value.disputed and [d.item for d in e.value.disputes] == ["合成失败"]
+        assert "已通过，但无法计算" not in str(e.value)
 
     def test_不退回两标量模式(self):
         """因子名全写错：代码一行没读进来，交给审核者；绝不悄悄换成两标量。"""
-        bad = _draft().replace("假设: 行业", "假设: 不存在")
-        j = Judge({("取值", "行业（行业需求增速）"): "致命"}, {})
-        a, res, _ = _run(_Filler(bad, _draft()), j)
+        bad = _draft().replace("假设: ", "假设: 不存在-")
+        fix = "\n".join(f"改 S{i}: {x}" for i, x in enumerate(_draft().splitlines(), 1))
+        j = Judge({("取值", "行业（行业需求增速）"): "致命"}, {},
+                  sentences={("取值", "行业（行业需求增速）"): tuple(range(1, 9))})
+        a, res, _ = _run(_Filler(bad, fix), j)
         assert a.model is MODEL and res.rounds == 2
-        assert "未知的因子 '不存在'" in j.prompts[0]
+        assert "未知的因子 '不存在-" in j.prompts[0]
 
     def test_审核者看到的比填写者多(self):
         j = Judge()
         _run(_Filler(_draft()), j, catalog="  营收  100亿  写作 [[revenue@2025FY]]",
              method_review=["- [因子] 提价：提醒　x"])
         p = j.prompts[0]
-        assert "只给你的、代码算出的事实" in p and "原文 10% / 20% / 30%" in p
+        assert "代码核对出的事实" in p and "原文 10% / 20% / 30%" in p
         assert "账本事实目录" in p and "[[revenue@2025FY]]" in p
         assert "【方法论审核遗留】" in p and "填写者看到的资料" in p
+        assert "[S1]" in p, "审核者看到编了句号的稿子"
 
     def test_各轮记录(self):
+        j = Judge({"后果": "致命"}, sentences={"后果": (1,)})
         with pytest.raises(AR.ReviewStop) as e:
-            _run(_Filler(_draft()), Judge({"后果": "致命"}))
+            _run(_Filler(_draft(), "改 S1: " + _row(1)), j)
         md = AR.rounds_markdown(e.value.rounds)
         assert md.count("## 第 ") == 3 and "### 填写者原文" in md
-        assert "### 代码事实" in md and "审核者原文（第 1 次作答）" in md
+        assert "### 补丁" in md and "审核者原文（第 1 次作答）" in md
         assert "[后果] 营收路径：致命" in md
+
+
+class TestCodeIssues:
+    """理由栏、依据栏里的数字交 numcheck；三档取值与年份标签不核（spec 5.6）。"""
+
+    def _bad(self):
+        return _draft().replace("铜箔高位", "铜箔涨价 37.5%", 1)
+
+    def test_理由里的数字在简报和因子原文里找不到_代码致命(self):
+        f = _Filler(self._bad(), "改 S4: " + _row(4))
+        a, res, rounds = _run(f, Judge())
+        (v,) = rounds[0].code
+        assert (v.kind, v.level, v.origin) == ("代码", "致命", "code")
+        assert v.sentences == (4,) and "37.5" in v.why and v.subject.endswith("数字核对")
+        assert res.rounds == 2 and "37.5" in f.prompts[1]
+
+    def test_数字出自简报_因子原文_事实目录_历史参考都放行(self):
+        from ir_agent.gaps import FactorData
+        fac = next(x for x in MODEL.factors if x.short == "原料")
+        fd = FactorData(factor=fac, source_excerpt="铜箔价格同比上涨 37.5% 后高位震荡")
+        # 因子原文片段
+        _, _, rounds = _run(_Filler(self._bad()), Judge(), factor_data={fac.key: fd})
+        assert len(rounds) == 1 and rounds[0].code == []
+        # 事实目录
+        _, _, rounds = _run(_Filler(self._bad()), Judge(), catalog="铜价涨幅 37.5%")
+        assert rounds[0].code == []
+        # 历史参考段（填写者提示词里的「模型给出的历史参考」）
+        judg = {"g_stats": (0.1, 0.05, 0.0, 0.2), "cagr3": 0.375, "gm_stats": ()}
+        _, _, rounds = _run(_Filler(self._bad()), Judge(), judg=judg)
+        assert rounds[0].code == []
+
+    def test_三档取值不核(self):
+        """三档取值 -8 / 0.2% / 91.3% 都不在任何资料里；年份标签「第N年」同样不核。"""
+        d = _draft().replace("| 10% | 20% | 30% |", "| 10.7% | 20.9% | 91.3% |")
+        _, res, rounds = _run(_Filler(d), Judge())
+        assert res.rounds == 1 and rounds[0].code == []
+
+    def test_算式要重算(self):
+        d = _draft().replace("铜箔高位", "铜箔涨价 25%（算式：15 ÷ 12 − 1）", 1)
+        _, _, rounds = _run(_Filler(d), Judge(), catalog="15 12")
+        assert rounds[0].code == []
+        d = _draft().replace("铜箔高位", "铜箔涨价 30%（算式：15 ÷ 12 − 1）", 1)
+        _, _, rounds = _run(_Filler(d, "改 S4: " + _row(4)), Judge(), catalog="15 12")
+        assert any("算式" in v.why for v in rounds[0].code)
 
 
 class TestFingerprint:
@@ -273,7 +352,8 @@ class TestShengyiReplay:
             "假设: 行业 | 第1年 | 10% | 20% | 30% | 平衡点 | 无数据（估计），参照行业",
             "假设: 行业 | 第1年 | 10% | 20% | 30% | 中性档采纳辩论平衡点20% | 无数据（估计），参照行业")
         j = Judge()
-        a, _, _ = _run(_Filler(seven), j)
+        # 理由里的 20% 是辩论② 的平衡点：事实目录里有，数字核对放行
+        a, _, _ = _run(_Filler(seven), j, catalog="辩论② 平衡点 20%")
         assert "缺少可核验的依据" not in j.prompts[0]
 
 
@@ -291,7 +371,7 @@ class TestAnchorFacts:
     def test_事实里写明首年锚定值与第二年起的基期平移(self):
         j = Judge()
         _run(_Filler(_draft()), j, anchor=ANCHOR)
-        p = j.prompts[0].split("**只给你的、代码算出的事实**")[1].split("**账本事实目录**")[0]
+        p = j.prompts[0].split("**代码核对出的事实**")[1].split("**账本事实目录**")[0]
         assert "【首年锚定】" in p
         assert "三档相同" in p and "营收增速 50.05%" in p and "毛利率 31.27%" in p
         assert "Q1–Q2" in p and "+50.05%" in p and "+40.26%" in p, "规则与两个同比要写给审核者"
@@ -300,7 +380,7 @@ class TestAnchorFacts:
     def test_没有锚定就不写(self):
         j = Judge()
         _run(_Filler(_draft()), j)
-        facts = j.prompts[0].split("**只给你的、代码算出的事实**")[1].split("**账本事实目录**")[0]
+        facts = j.prompts[0].split("**代码核对出的事实**")[1].split("**账本事实目录**")[0]
         assert "【首年锚定】" not in facts
 
     def test_规则让审核者手算时加上平移量(self):
