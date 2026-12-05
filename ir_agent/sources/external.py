@@ -357,11 +357,17 @@ class Corpus:
         所以仍然返回空串，只是顺带记一笔，交给 full.py 在产物清单里
         统一汇总。
         """
+        ud = None
+        if url:
+            u = norm(url).rstrip("/")
+            ud = next((x for x in self.docs
+                       if x.url and norm(x.url).rstrip("/") == u), None)
+            if ud is None:
+                return f"出处不存在：{url}"
         d = self.find(quote)
         if d is None:
-            return (f"外部引文「{quote[:30]}」在已抓取的资料中找不到 —— "
-                    "外部依据只能引用本次实际取回的文档，不得凭印象或记忆撰写。")
-        if url and norm(url) != norm(d.url):
+            return ""      # 逐字找不到不再驳回（spec 5.7）：交给模型审核者
+        if ud is not None and ud is not d and norm(quote) not in norm(ud.text):
             return (f"外部引文「{quote[:20]}」实际出自 {d.cite()}，"
                     f"但依据标注的 URL 是 {url} —— 归因错误。")
         if d.tier is Tier.MEDIA:
