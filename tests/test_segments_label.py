@@ -32,3 +32,9 @@ def test_不是本模块的键返回_None():
 def test_事实目录先查_A股分部标签():
     assert analyst.catalog_label("seg_cost.geo.国内") == "分部营业成本（地区：国内）"
     assert analyst.catalog_label("seg_rev.segment.Services") == "分部营收（经营分部：Services）"
+
+
+def test_来源中文名():
+    from ir_agent.labels import source_label
+    assert source_label("em_mainop_20260501090000_abc") == "东方财富主营构成"
+    assert source_label("annual_segments_20260501090000_abc") == "年报分部与产销量表"
