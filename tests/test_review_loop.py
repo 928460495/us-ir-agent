@@ -242,3 +242,31 @@ def test_新增句致命才允许末尾追加():
                      Judge({}), rounds=2)
     assert res2.rounds[1].draft == "甲。出货 77 万台。"
     assert any(v.subject == "补丁格式" for v in res2.rounds[1].code)
+
+
+# ---- Task 7：真实升级 ----
+def test_三轮仍致命_真实升级_争议与标记与dump(monkeypatch):
+    from ir_agent import escalation as E
+    monkeypatch.setattr(RL, "_escalate", E.escalate)
+    review = Judge({"论点": "致命"}, sentences={"论点": (1,)})
+
+    def judge(prompt):
+        if "撰写者三轮未能解决" in prompt:
+            return "[论点] 甲\n改 S1: 亲改。"
+        return review(prompt)
+
+    j2 = lambda p: "[论点] 甲：原判定 成立　修改稿 仍致命　亲改也不够"   # noqa: E731
+    w = Writer(["甲。", "改 S1: 乙。", "改 S1: 丙。"])
+    res = RL.run(w, judge, stage(), judge2=j2)
+    assert res.escalated and len(res.rounds) == 3
+    assert res.draft == "丙。"                      # 不删句、保留撰写者第 3 轮
+    assert [(d.kind, d.item, d.sentences, d.anchor) for d in res.disputes] == [("论点", "甲", (1,), "甲")]
+    assert E.mark(res.draft, res.disputes, "测试") == "丙。【待人工裁决：争议记录_测试.md#甲】"
+    rec = res.escalation["[论点] 甲"]
+    assert rec["self_edit"] == "改 S1: 亲改。" and "仍致命" in rec["second"]
+    assert rec["final"] == E.FINAL_FATAL
+    d = json.loads(RL.dump(res))
+    assert d["disputes"] == [{"kind": "论点", "item": "甲", "sentences": [1], "anchor": "甲",
+                              "second": "[论点] 甲：原判定 成立　修改稿 仍致命　亲改也不够"}]
+    assert d["escalation"]["[论点] 甲"]["final"] == E.FINAL_FATAL
+    assert "改论点甲" not in RL.dump(res)           # 审核者的建议不进 json

@@ -228,7 +228,7 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
     if last_ok is None:
         raise AR.ReviewStop(f"三轮均读不出：{prev_unreadable}", rounds, last=draft)
     final, disputes = _escalate(judge, judge2, stage, rounds, draft, prev_fatal)
-    escalation: dict = {}
+    escalation: dict = dict(getattr(disputes, "record", None) or {})
     try:
         fview = stage.read(final)
     except Unreadable as e:       # 合成稿读不出：弃用升级的改动，退回最后可读稿
@@ -241,6 +241,12 @@ def _vj(v: Verdict) -> dict:
     """结论的存档形式：不含建议。"""
     return {"kind": v.kind, "subject": v.subject, "level": v.level, "why": v.why,
             "sentences": list(v.sentences), "new": v.new, "origin": v.origin}
+
+
+def _dispute_json(d) -> dict:
+    """交人工条目的存档形式：不含 history（其中有审核者的建议）。"""
+    return {"kind": d.kind, "item": d.item, "sentences": list(d.sentences),
+            "anchor": d.anchor, "second": d.second}
 
 
 def dump(result: LoopResult) -> str:
@@ -263,6 +269,6 @@ def dump(result: LoopResult) -> str:
                                 for v in fatal],
         })
     return json.dumps({"rounds": out_rounds, "escalated": result.escalated,
-                       "disputes": len(result.disputes),
+                       "disputes": [_dispute_json(d) for d in result.disputes],
                        "escalation": result.escalation},
                       ensure_ascii=False, indent=2)
