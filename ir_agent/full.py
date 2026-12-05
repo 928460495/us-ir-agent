@@ -2618,6 +2618,10 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
         return None, "方法论预研（取不到申万行业分类）"
 
     themes = list(STANCE_THEMES) if stance_note.strip() else []
+    # A 股：按申万行业附交易所行业披露指引段，审核清单随之加 [覆盖·披露]（spec 2026-12-05 6.2）
+    from ir_agent import disclosure_guides
+    from ir_agent.market import is_us
+    guides = "" if is_us(code) else disclosure_guides.render_block(industry, code)
     prompt = methodology.build_prompt(
         industry, code,
         facts=_facts_digest(r),
@@ -2627,7 +2631,8 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
             if k in ("宏观定性", "战略", "产业链") and v),
         stance_note=stance_note,
         available_keys=_ledger_keys(r),
-        year_frame=year_frame)
+        year_frame=year_frame,
+        guides=guides)
     try:
         # 提出者联网（`client`）；审核者不联网（`judge`）。审核者看到的「与提出
         # 者相同的资料」就是提出者的提示词本身。
@@ -2635,7 +2640,7 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
             client, judge, industry=industry, code=code, prompt=prompt,
             materials=prompt, themes=themes, ledger=getattr(r, "ledger", None),
             as_of=getattr(r, "as_of", None), sections=getattr(r, "sections", None),
-            corpus=getattr(r, "corpus", None))
+            corpus=getattr(r, "corpus", None), disclosure=bool(guides))
     except MR.ReviewStop as e:
         (out / DRIVERS_ROUNDS_MD).write_text(MR.rounds_markdown(e.rounds),
                                              encoding="utf-8")
