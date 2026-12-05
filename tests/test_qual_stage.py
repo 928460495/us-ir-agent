@@ -196,3 +196,94 @@ def test_来源清单的审核意见分条():
     assert "  - **[五力] 供应商议价能力**：提醒" in rows
     for lab in ("理由", "引文核对", "建议"):
         assert any(r.startswith(f"    - {lab}：") for r in rows)
+
+
+# ══ 子项目 A Task 9：交人工的争议带标记继续落盘（spec 5.5、U9） ════════════════
+
+FINAL = "甲结论成立。乙结论存疑。丙结论成立。"           # 升级后的定稿（S2 是争议句）
+
+
+def _disputed_view():
+    """审核者亲改过：最后一轮的 `raw` 已被换成定稿；`loop.rounds` 里是撰写者每轮的真原文。"""
+    from ir_agent import escalation as E
+    from ir_agent import review_loop as RL
+    d = E.Dispute("五力", "买方议价", (2,), history=["第1轮…"], self_edit="亲改稿", second="仍致命",
+                  anchor="买方议价")
+    res = ReviewResult(verdicts=[Verdict("五力", "买方议价", "致命", "论据不足", sentences=(2,))],
+                       rounds=3, fingerprint=Q.fingerprint(FINAL))
+    rounds = [RL.LoopRound(1, "撰写者第一稿原文。", "撰写者第一稿原文。"),
+              RL.LoopRound(3, "撰写者第三轮补丁原文", FINAL)]
+    loop = RL.LoopResult(view=None, draft=FINAL, review=res, rounds=list(rounds),
+                         disputes=[d], escalated=True, escalation={"买方议价": "仍致命"})
+    v = _View(FINAL)
+    v.review, v.disputes, v.loop = res, [d], loop
+    v.rounds = [rounds[0], RL.LoopRound(3, FINAL, FINAL)]        # 最后一轮 raw = 定稿
+    return v
+
+
+def test_定性模块交人工_继续落盘带标记_写争议记录与loop_json(tmp_path):
+    view, st, calls = _call(tmp_path, _disputed_view)
+    raw = (tmp_path / "strategy.md").read_text(encoding="utf-8")
+    assert "【待人工裁决：争议记录_战略分析.md#买方议价】" in raw
+    assert raw.count("【待人工裁决") == 1 and raw.startswith("甲结论成立。乙结论存疑。【待人工裁决")
+    assert raw.endswith("丙结论成立。")
+    rec = (tmp_path / "争议记录_战略分析.md").read_text(encoding="utf-8")
+    assert "买方议价" in rec and "采用审核者亲改稿" in rec
+    loop = json.loads((tmp_path / "strategy_loop.json").read_text(encoding="utf-8"))
+    assert loop["escalated"] is True and loop["disputes"][0]["anchor"] == "买方议价"
+    assert st["state"] == "待人工裁决" and st["state"] != "审核通过"
+    assert st["disputes"] == ["买方议价"] and st["rounds"] == 3
+    # 各轮记录按撰写者每轮的真原文渲染，不把亲改后的定稿标成「撰写者原文」
+    md = (tmp_path / "strategy_rounds.md").read_text(encoding="utf-8")
+    assert "撰写者第三轮补丁原文" in md and "撰写者第一稿原文" in md
+    assert "### 撰写者原文\n\n```\n" + FINAL not in md
+    rv = json.loads((tmp_path / "strategy_review.json").read_text(encoding="utf-8"))
+    assert rv["passed"] is False
+
+
+def test_有标记的稿子重跑_不调模型_仍列争议_不读作审核通过(tmp_path):
+    _call(tmp_path, _disputed_view)
+    view, st, calls = _call(tmp_path, _disputed_view)
+    assert calls == [] and st["state"] == "待人工裁决" and st["disputes"] == ["买方议价"]
+
+
+def test_门一清单列出争议条目():
+    s = full._qual_section([
+        {"label": "战略分析", "state": "待人工裁决", "rounds": 3, "flagged": [], "note": "",
+         "disputes": ["买方议价"],
+         "dispute_lines": ["[五力] 买方议价　→ 争议记录_战略分析.md#买方议价"]},
+        {"label": "产业链", "state": "审核通过", "rounds": 1, "flagged": [], "note": ""}])
+    rows = s.split("\n")
+    assert any(r.startswith("- 战略分析：⚠ 待人工裁决 1 条") for r in rows), rows
+    assert "  - [五力] 买方议价　→ 争议记录_战略分析.md#买方议价" in rows
+    assert "- 战略分析：第 3 轮审核通过" not in rows and "- 产业链：第 1 轮审核通过" in rows
+
+
+MARK = "【待人工裁决：争议记录_战略分析.md#买方议价】"
+
+
+class _Reached(Exception):
+    pass
+
+
+def test_有未处理标记时_brief拒绝签名_并列出标记(tmp_path, monkeypatch):
+    (tmp_path / "strategy.md").write_text(f"甲。乙。{MARK}", encoding="utf-8")
+    (tmp_path / "macro_view.md").write_text("无标记", encoding="utf-8")
+    monkeypatch.setattr(full, "_sign_sources",
+                        lambda *a, **k: pytest.fail("有标记时不得签名"))
+    with pytest.raises(SystemExit) as e:
+        full.run_brief("600176", None, __import__("datetime").date(2026, 10, 17), tmp_path, "xhl")
+    msg = str(e.value)
+    assert "仍有待人工裁决的条目，处理后再签名：" in msg and MARK in msg
+
+
+def test_人删掉全部标记后签名_放行(tmp_path, monkeypatch):
+    (tmp_path / "strategy.md").write_text("甲。乙。", encoding="utf-8")
+    (tmp_path / "value_chain.md").write_text("丙。", encoding="utf-8")
+    assert full.GATE1_FILES == ("macro_view.md", "strategy.md", "value_chain.md")
+
+    def reached(*a, **k):
+        raise _Reached
+    monkeypatch.setattr(full, "_sign_sources", reached)
+    with pytest.raises(_Reached):
+        full.run_brief("600176", None, __import__("datetime").date(2026, 10, 17), tmp_path, "xhl")
