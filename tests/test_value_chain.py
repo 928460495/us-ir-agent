@@ -46,7 +46,7 @@ def _out(links=None, powers=None, size=True):
         f"环节: 本环节 | 白酒酿造与灌装 | 本公司所处环节 | 「{Q_UP}」",
         f"环节: 下游 | 经销商与终端 | 先款后货 | 「{Q_DOWN}」"]
     powers = powers if powers is not None else ["议价: 上游 | 强", "议价: 下游 | 强"]
-    s = [f"行业规模: 规模以上白酒企业营业收入 | 7803 | 亿元 | 2025FY | 「{Q_SIZE}」"] if size else []
+    s = [f"行业规模: 规模以上白酒企业营业收入 | 7803 | 亿元 | 2025FY | 「{Q_SIZE}」——甲证券《白酒行业深度》"] if size else []
     return "\n".join([*links, *powers, *s])
 
 
@@ -264,17 +264,37 @@ def test_多档来源同时出现时可引用范围按Tier声明顺序排列():
     assert txt.index(sellside_rule) < txt.index(media_rule)
 
 
-def test_审核致命则带建议重写():
-    c = _Client(_out(), _out())
-    VC.analyse(c, _corpus(), _led(), P, AS_OF, judge=Judge({("议价", "对上游"): "致命"}, {}))
-    assert len(c.prompts) == 2 and "上一轮审核驳回" in c.prompts[1]
+def test_审核致命则带建议重写_第二轮只出补丁():
+    c = _Client(_out(), "改 S4: 议价: 上游 | 均衡")
+    v, _ = VC.analyse(c, _corpus(), _led(), P, AS_OF,
+                      judge=Judge({("议价", "对上游"): "致命"}, {},
+                                  sentences={("议价", "对上游"): (4,)}))
+    assert len(c.prompts) == 2 and "上一轮审核结果" in c.prompts[1]
+    assert "改 S12" in c.prompts[1] and v.power[Role.UPSTREAM] is Power.BALANCED
+    assert v.rounds[-1].raw.count("议价: 上游 | 均衡") == 1
 
 
-def test_三轮审核不过则停下():
+def test_三轮仍致命_不抛_争议随结论带出():
+    v, _ = VC.analyse(_Client(_out(), "改 S1: 环节: 上游 | 甲 | 乙 | 「%s」" % Q_UP,
+                              "改 S1: 环节: 上游 | 丙 | 丁 | 「%s」" % Q_UP),
+                      _corpus(), _led(), P, AS_OF,
+                      judge=Judge({"环节": "致命"}, sentences={"环节": (1,)}))
+    assert v.loop.escalated and v.disputes and v.rounds[-1].raw == v.loop.draft
+
+
+def test_审核者答不全_抛ReviewStop():
     from ir_agent.qual_review import ReviewStop
-    with pytest.raises(ReviewStop, match="产业链审核 3 轮未通过"):
-        VC.analyse(_Client(_out(), _out(), _out()), _corpus(), _led(), P, AS_OF,
-                   judge=Judge({"环节": "致命"}))
+    with pytest.raises(ReviewStop, match="产业链审核未完成"):
+        VC.analyse(_Client(_out()), _corpus(), _led(), P, AS_OF,
+                   judge=Judge(skip={("环节", "上游")}))
+
+
+def test_撰写提示词按新规则写依据与数字():
+    c = _Client(_out())
+    VC.analyse(c, _corpus(), _led(), P, AS_OF, judge=Judge())
+    p = c.prompts[0]
+    assert "能逐字就逐字，概括也可以" in p and "数字的写法" in p
+    assert "必须逐字" not in p
 
 
 def test_审核清单按方法论生成():
