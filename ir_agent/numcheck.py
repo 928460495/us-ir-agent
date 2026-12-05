@@ -151,13 +151,13 @@ def _eval(node: ast.AST) -> Fraction:
 
 
 def _recompute(expr: str) -> Fraction:
-    s = expr.replace("×", "*").replace("÷", "/").replace("−", "-").strip()
+    s = expr.replace("×", "*").replace("÷", "/").replace("−", "-").replace("–", "-").replace("—", "-").strip()
     return _eval(ast.parse(s, mode="eval"))
 
 
 def _close(x: str, v: Fraction) -> bool:
     d = len(x.split(".")[1]) if "." in x else 0
-    return abs(Fraction(x) - v) <= Fraction(1, 2 * 10 ** d)
+    return abs(abs(Fraction(x)) - abs(v)) <= Fraction(1, 2 * 10 ** d)
 
 
 def _check_formula(f: _Formula, pages: list[str], sid: int | None) -> list[NumIssue]:

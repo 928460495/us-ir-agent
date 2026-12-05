@@ -54,3 +54,15 @@ def test_算式_除零与危险写法都归无法解析():
     assert N.check("比值 1（算式：5 ÷ 0）", ["5"])[0].kind == "算式无法解析"
     assert N.check("比值 4（算式：2 ** 2）", ["2"])[0].kind == "算式无法解析"
     assert N.check("比值 4（算式：__import__('os')）", ["2"])[0].kind == "算式无法解析"
+
+
+def test_算式_负结果按绝对值比对():
+    src = ["今年 9 亿，去年 10 亿"]
+    assert N.check("下降 10%（算式：9 ÷ 10 − 1）", src) == []
+    assert N.check("下降 12%（算式：9 ÷ 10 − 1）", src)[0].kind == "算式不等"
+
+
+def test_算式_破折号当减号():
+    src = ["今年 9 亿，去年 10 亿"]
+    assert N.check("下降 10%（算式：9 ÷ 10 – 1）", src) == []
+    assert N.check("下降 10%（算式：9 ÷ 10 — 1）", src) == []
