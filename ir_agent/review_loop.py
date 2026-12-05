@@ -103,7 +103,8 @@ def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
             ledger, as_of) -> ReviewResult:
     expected = stage.checklist(view)
     items = "\n".join(f"- [{k}] {s}" for k, s in expected)
-    base = (f"{stage.rules}\n{stage.materials}\n\n"
+    rules = stage.rules if RP.REVIEW_FORMAT in stage.rules else f"{stage.rules}\n{RP.REVIEW_FORMAT}"
+    base = (f"{rules}\n{stage.materials}\n\n"
             f"**必须逐条作答的条目**\n{items}\n\n"
             f"**撰写者交的稿子（已编句号）**\n{S.numbered(draft)}\n\n"
             f"**代码核对出的事实**\n{facts_txt}\n\n"
@@ -114,7 +115,7 @@ def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
     for _ in range(JUDGE_TRIES):
         raw = judge(prompt)
         try:
-            verdicts = MR.parse(raw, expected, kinds=kinds, require_sentences=True)
+            verdicts = AR.parse(raw, expected, kinds=kinds, require_sentences=True)
         except ReviewIncomplete as e:
             last = str(e)
             attempts.append((raw, last))
@@ -140,6 +141,7 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
     prev_named: set = set()
     prev_append = False
     view = None
+    last_ok = None               # (稿, 读数)：最后一次读得出的稿
     res = ReviewResult()
     for n in range(1, max_rounds + 1):
         old = draft
@@ -194,6 +196,7 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
             res = ReviewResult(verdicts=list(code), rounds=n)
             continue
         prev_unreadable = ""
+        last_ok = (draft, view)
         code += list(stage.code_issues(draft, view))
         notes = list(getattr(view, "read_notes", []) or []) + list(stage.facts(view))
         notes += [v.line() for v in code]
@@ -222,8 +225,16 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
         prev_fatal = [v for v in allv if v.level == "致命"]
         if not prev_fatal:
             return LoopResult(view, draft, res, rounds)
+    if last_ok is None:
+        raise AR.ReviewStop(f"三轮均读不出：{prev_unreadable}", rounds, last=draft)
     final, disputes = _escalate(judge, judge2, stage, rounds, draft, prev_fatal)
-    return LoopResult(view, final, res, rounds, list(disputes), True)
+    escalation: dict = {}
+    try:
+        fview = stage.read(final)
+    except Unreadable as e:       # 合成稿读不出：弃用升级的改动，退回最后可读稿
+        escalation["合成稿读不出"] = str(e)
+        final, fview = last_ok
+    return LoopResult(fview, final, res, rounds, list(disputes), True, escalation)
 
 
 def _vj(v: Verdict) -> dict:

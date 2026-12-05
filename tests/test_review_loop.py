@@ -163,3 +163,82 @@ def test_dump_不含建议_含句号与轮末剩余():
     assert r2["patches"] == [{"op": "改", "target": 2}]
     assert "出货 77 万台" not in json.dumps(r2["patches"], ensure_ascii=False)
     assert d["escalated"] is False and d["escalation"] == {}
+
+
+# ---- fix round 1 ----
+from ir_agent import review_prompts as RP  # noqa: E402
+
+
+def test_补充致命被计入_点名第三句():
+    j = Judge({}, extra=["补充：致命　S3 数字编造　句：S3　建议：删掉"])
+    w = Writer(["甲。乙。丙。", "删 S3"])
+    res = run_stage(w, j, rounds=2)
+    r1 = res.rounds[0]
+    sup = [v for v in r1.review.verdicts if v.kind == "补充"]
+    assert sup and sup[0].level == "致命" and sup[0].sentences == (3,)
+    assert "补充" in w.prompts[1] and "S3" in w.prompts[1]
+    assert res.draft == "甲。乙。"       # S3 被点名，删除得以应用
+
+
+def _view_stage(read):
+    st = stage()
+    st.read = read
+    return st
+
+
+def test_升级后view与最终稿一致(monkeypatch):
+    monkeypatch.setattr(RL, "_escalate",
+                        lambda j, j2, st, rounds, draft, fatal: ("终稿。", []))
+    st = _view_stage(lambda raw: ("V", raw))
+    j = Judge({"论点": "致命"}, sentences={"论点": (1,)})
+    res = RL.run(Writer(["甲。", "改 S1: 乙。"]), j, st, max_rounds=2)
+    assert res.draft == "终稿。" and res.view == ("V", "终稿。")
+
+
+def test_升级稿读不出_退回最后可读稿并记录(monkeypatch):
+    monkeypatch.setattr(RL, "_escalate",
+                        lambda j, j2, st, rounds, draft, fatal: ("坏稿", ["争"]))
+    st = _view_stage(lambda raw: ("V", _read(raw)))
+    j = Judge({"论点": "致命"}, sentences={"论点": (1,)})
+    res = RL.run(Writer(["甲。", "改 S1: 乙。"]), j, st, max_rounds=2)
+    assert res.draft == "乙。" and res.view == ("V", "乙。")
+    assert "稿子里有「坏」字" in res.escalation["合成稿读不出"]
+
+
+def test_三轮均读不出_抛ReviewStop():
+    with pytest.raises(AR.ReviewStop) as ei:
+        run_stage(Writer(["坏1", "坏2", "坏3"]), Judge({}))
+    assert str(ei.value).startswith("三轮均读不出：")
+    assert ei.value.last == "坏3"
+    assert len(ei.value.rounds) == 3
+
+
+def test_审核者提示词由循环附上作答格式_不重复():
+    j = Judge({})
+    run_stage(Writer(["甲。"]), j)
+    assert "句：S3,S7" in j.prompts[0]
+    st = stage()
+    st.rules = "规则。\n" + RP.REVIEW_FORMAT
+    j2 = Judge({})
+    RL.run(Writer(["甲。"]), j2, st)
+    assert j2.prompts[0].count(RP.REVIEW_FORMAT) == 1
+
+
+def test_start_draft_第一轮不调撰写者_第二轮打补丁():
+    w = Writer(["改 S2: 出货 77 万台。"])
+    j = Judge({})
+    res = run_stage(w, j, start_draft="甲。出货 78 万台。")
+    assert res.rounds[0].raw == ""
+    assert "[S2] 出货 78 万台。" in j.prompts[0]
+    assert len(w.prompts) == 1 and "[S1] 甲。" in w.prompts[0]   # 唯一一次是第 2 轮
+    assert res.draft == "甲。出货 77 万台。" and len(res.rounds) == 2
+
+
+def test_新增句致命才允许末尾追加():
+    j = Judge({}, extra=["补充：致命　缺一句　句：新增　建议：补上"])
+    res = run_stage(Writer(["甲。", "增 末尾: 乙。"]), j, rounds=2)
+    assert res.rounds[1].draft == "甲。乙。" and not res.rounds[1].rejected
+    res2 = run_stage(Writer(["甲。出货 78 万台。", "增 末尾: 乙。\n改 S2: 出货 77 万台。"]),
+                     Judge({}), rounds=2)
+    assert res2.rounds[1].draft == "甲。出货 77 万台。"
+    assert any(v.subject == "补丁格式" for v in res2.rounds[1].code)
