@@ -35,8 +35,13 @@ def strip_advice(text: str) -> str:
     return _RE_ADVICE.sub("", text or "")
 
 
+def _lst(x) -> list[dict]:
+    """列表里只留 dict；缺失或类型不对按空处理。"""
+    return [i for i in x if isinstance(i, dict)] if isinstance(x, list) else []
+
+
 def _sents(ns) -> str:
-    return "、".join(f"S{n}" for n in ns)
+    return "、".join(f"S{n}" for n in ns) if isinstance(ns, (list, tuple)) else ""
 
 
 def _items(vs: list[dict]) -> str:
@@ -58,11 +63,14 @@ def review_digest(loop_json: dict | None, *, title: str) -> str:
     """每轮一行。`loop_json` 为 None（旧目录没有结构化记录）时如实说没有。
 
     某轮既无致命也无一般：写「无致命与一般」，再接「其余 k 条通过」（k=0 时省略）。"""
-    if loop_json is None:
+    if not isinstance(loop_json, dict):
         return f"{title}：（本轮无结构化审核记录）"
+    rounds = loop_json.get("rounds")
     lines = []
-    for r in loop_json.get("rounds") or []:
-        fatal, general = r.get("fatal") or [], r.get("general") or []
+    for pos, r in enumerate(rounds if isinstance(rounds, list) else [], 1):
+        if not isinstance(r, dict):
+            continue
+        fatal, general = _lst(r.get("fatal")), _lst(r.get("general"))
         segs = []
         if fatal:
             segs.append(f"致命 {len(fatal)}（{_items(fatal)}）")
@@ -70,9 +78,10 @@ def review_digest(loop_json: dict | None, *, title: str) -> str:
             segs.append(f"一般 {len(general)}（{_items(general)}）")
         if not segs:
             segs.append("无致命与一般")
-        if r.get("patches"):
-            segs.append("撰写者" + "、".join(_patch(p) for p in r["patches"]))
-        rem = r.get("remaining_fatal") or []
+        patches = _lst(r.get("patches"))
+        if patches:
+            segs.append("撰写者" + "、".join(_patch(p) for p in patches))
+        rem = _lst(r.get("remaining_fatal"))
         if fatal or rem:
             if rem:
                 where = "、".join(_sents(x.get("sentences") or []) or x.get("subject", "")
@@ -80,10 +89,11 @@ def review_digest(loop_json: dict | None, *, title: str) -> str:
                 segs.append(f"轮末剩致命 {len(rem)}（{where}）")
             else:
                 segs.append("轮末无致命")
-        k = len(r.get("passed") or [])
+        k = len(_lst(r.get("passed")))
         if k:
             segs.append(f"其余 {k} 条通过")
-        lines.append(f"第 {r.get('n')} 轮：" + _SEP.join(segs))
+        n = r.get("n")
+        lines.append(f"第 {n if isinstance(n, int) else pos} 轮：" + _SEP.join(segs))
     return "\n".join(lines) if lines else f"{title}：（无审核轮次记录）"
 
 
@@ -160,6 +170,25 @@ def _judgment(text: str, empty_marks: tuple[str, ...]) -> str:
     return cut_reason(strip_advice(t))
 
 
+_RE_HROUND = re.compile(r"^(第\s*\d+\s*轮)")
+_RE_HREVIEW = re.compile(r"　审核：(.*?)(?:　撰写者补丁：|　代码：|$)", re.S)
+_RE_INLINE_ADVICE = re.compile(r"[\s　]*建议[:：][^　]*")
+
+
+def _history_line(h: str) -> str:
+    """`第N轮　涉及句：…　审核：…　撰写者补丁：…　代码：…`（`escalation._history`）→
+    `第N轮：<审核结论，去建议，截到一句>`。涉及句原文、补丁、代码段不进概要。
+    不是这个格式的行：去掉建议段后按 HIST_MAX 截断。"""
+    h = (h or "").strip()
+    m = _RE_HREVIEW.search(h)
+    if not m:
+        return strip_advice(h)[:HIST_MAX]
+    head = _RE_HROUND.match(h)
+    seg = _RE_INLINE_ADVICE.sub("", m.group(1)).strip()
+    seg = "无" if seg in ("", "（无）") else cut_reason(seg)
+    return f"{head.group(1) if head else '某轮'}：{seg}"
+
+
 def dispute_digest(record_text: str) -> str:
     """争议记录 → 每条一段：原致命项、各轮结论、亲改与复核判定、人工裁决。
     人工裁决 = 「请选择」里打了勾的选项；没有勾 = 「未裁决」。「建议」一律去掉。"""
@@ -182,7 +211,7 @@ def dispute_digest(record_text: str) -> str:
             if ln.startswith("- 争议句"):
                 sent = ln.split("：", 1)[-1].strip()
         hist_key = next((k for k in sub if k.startswith("每轮记录")), "")
-        hist = [strip_advice(ln[2:].strip())[:HIST_MAX] for ln in sub.get(hist_key, "").splitlines()
+        hist = [_history_line(ln[2:]) for ln in sub.get(hist_key, "").splitlines()
                 if ln.startswith("- ") and ln[2:].strip() not in ("", "（无）")]
         lines = [f"### [{kind}] {item}　#{anchor}",
                  f"- 原致命项：[{kind}] {item}（争议句：{sent or '无'}）"]

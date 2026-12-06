@@ -132,3 +132,45 @@ def test_争议概要_无建议_有裁决():
 def test_争议概要_未裁决():
     d = RD.dispute_digest(RECORD.replace("[x]", "[ ]"))
     assert "人工裁决（整份记录）：未裁决" in d
+
+
+def test_建议不进review_digest():
+    f = _vj("数字", "营收", "致命", "出处里找不到 4.3 亿。建议：改成 3.9 亿", [12])
+    d = RD.review_digest(_loop([_round(1, [f])]), title="t")
+    assert "建议" not in d and "3.9" not in d and "出处里找不到 4.3 亿。" in d
+    f2 = _vj("数字", "营收", "致命", "找不到 4.3 亿　建议：改成 3.9 亿", [12])
+    d2 = RD.review_digest(_loop([_round(1, [f2])]), title="t")
+    assert "建议" not in d2 and "3.9" not in d2
+
+
+def test_残缺JSON不崩():
+    assert "无结构化" in RD.review_digest("oops", title="t")
+    assert "无结构化" in RD.review_digest([1], title="t")
+    d = RD.review_digest({"rounds": ["x", None, {"fatal": [F1]}, {"n": None, "passed": None}]},
+                         title="t")
+    assert "None" not in d
+    ls = d.splitlines()
+    assert ls[0].startswith("第 3 轮：致命 1")      # 缺 n：按 1 起算的位置
+    assert ls[1].startswith("第 4 轮：无致命与一般")
+    assert RD.review_digest({"rounds": None}, title="t") == "t：（无审核轮次记录）"
+    assert RD.review_digest({"rounds": [{"fatal": "bad", "patches": [3]}]}, title="t").startswith("第 1 轮")
+
+
+def test_争议概要_用生产者真实历史格式(tmp_path):
+    from ir_agent import escalation as E
+    from ir_agent.methodology_review import Verdict
+
+    long_sent = "公司营收在报告期内大幅增长" * 12 + "。"
+    v = Verdict(kind="数字", subject="营收", level="致命", why="出处里找不到 4.3 亿。第二句不要",
+                suggest="改成 3.9 亿", sentences=(12,))
+    h1 = (f"第1轮　涉及句：S12：{long_sent}　审核：{v.line()}　撰写者补丁：（全稿）　代码：（无）")
+    h2 = (f"第2轮　涉及句：S12：{long_sent}　审核：{v.line()}　撰写者补丁：改S12：新句　代码：（无）")
+    d = E.Dispute(kind="数字", item="营收", sentences=(12,), history=[h1, h2],
+                  self_edit="收入约 3.9 亿元。全文", second="复核通过。其余", anchor="营收-1")
+    path = E.write_record(tmp_path, "战略分析", [d])
+    out = RD.dispute_digest(path.read_text(encoding="utf-8"))
+    assert "第1轮" in out and "第2轮" in out
+    assert "致命" in out and "出处里找不到 4.3 亿。" in out
+    assert "建议" not in out
+    assert "改成 3.9 亿" not in out and "第二句不要" not in out
+    assert "公司营收在报告期内" not in out        # 涉及句原文不进概要
