@@ -73,17 +73,20 @@ def test_早期轮次合并():
     assert RD.merge_early(["x：（本轮无结构化审核记录）"], 0) == ["x：（本轮无结构化审核记录）"]
 
 
-def test_多空概要标采纳():
+def test_多空概要只标核验状态_不猜采纳():
     s = StanceResult(round_="A", evidence=[
         Evidence(side="多方", subject="需求", claim="订单增长强劲，积压订单创新高。其他"),
         Evidence(side="空方", subject="需求", claim="客户集中度过高带来风险", unverified="缺少可核验的依据"),
+        Evidence(side="多方", subject="价格", claim="提价落地"),
     ], balances=[Balance(subject="需求", bear=None, mid=None, bull=None,
                          note="订单增长强劲成立，但需要观察。后文")])
     d = RD.stance_digest(s)
-    assert "需求" in d
-    assert "多方：订单增长强劲，积压订单创新高。（采纳）" in d
-    assert "空方：客户集中度过高带来风险（未采纳）" in d
+    assert d.splitlines()[0] == "（裁判未逐条标注采纳；采纳与理由见各议题的裁判结论）"
+    assert "未采纳" not in d and "（采纳）" not in d
+    assert "多方：订单增长强劲，积压订单创新高。（核验通过）" in d
+    assert "空方：客户集中度过高带来风险（核验未过）" in d
     assert "裁判结论：订单增长强劲成立，但需要观察。" in d and "后文" not in d
+    assert "裁判结论：（无）" in d
 
 
 RECORD = """# 争议记录：战略分析
@@ -123,9 +126,9 @@ def test_争议概要_无建议_有裁决():
     assert "出处里找不到 4.3 亿" in d
     assert "亲改：收入约 3.9 亿元。" in d and "长长的" not in d
     assert "复核：复核通过，亲改稿有出处。" in d
-    assert "人工裁决：采用撰写者稿" in d
+    assert "人工裁决（整份记录）：采用撰写者稿" in d
 
 
 def test_争议概要_未裁决():
     d = RD.dispute_digest(RECORD.replace("[x]", "[ ]"))
-    assert "人工裁决：未裁决" in d
+    assert "人工裁决（整份记录）：未裁决" in d

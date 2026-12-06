@@ -105,36 +105,23 @@ def merge_early(lines: list[str], keep_last: int) -> list[str]:
     return [f"第 {span} 轮：致命 {total} 项，{tail}"] + late
 
 
-def _norm(s: str) -> str:
-    return re.sub(r"[\s，。、；：！？,.;:!?（）()「」《》]", "", s or "")
-
-
-def _adopted(claim: str, note: str, unverified: str) -> bool:
-    """`StanceResult` 没有逐条「采纳」字段，只有裁判的结论文字（`Balance.note`）。
-    采纳 = 证据代码核验通过，且裁判结论里引用了该论点（任一 5 字片段相同）。"""
-    if unverified:
-        return False
-    c, n = _norm(claim), _norm(note)
-    w = 5
-    return len(c) >= w and any(c[i:i + w] in n for i in range(len(c) - w + 1))
-
-
 def stance_digest(stance: StanceResult) -> str:
-    """每个议题：多方、空方论点各一句并标采纳，再加裁判结论的第一句。"""
+    """每个议题：多方、空方论点各一句，只标代码核验状态；再加裁判结论的第一句。
+    `StanceResult` 不记录逐条采纳，**不猜**：误标「未采纳」会让下游撰写者丢掉裁判实际用了的论点。"""
     subjects: list[str] = []
     for x in [e.subject for e in stance.evidence] + [b.subject for b in stance.balances]:
         if x not in subjects:
             subjects.append(x)
     notes = {b.subject: b.note for b in stance.balances}
-    out = [f"多空辩论{stance.round_}："]
+    out = ["（裁判未逐条标注采纳；采纳与理由见各议题的裁判结论）", f"多空辩论{stance.round_}："]
     for s in subjects:
         out.append(f"- {s}")
         for side in ("多方", "空方"):
             for e in stance.evidence:
                 if e.subject == s and e.side == side:
-                    mark = "采纳" if _adopted(e.claim, notes.get(s, ""), e.unverified) else "未采纳"
+                    mark = "核验未过" if e.unverified else "核验通过"
                     out.append(f"  - {side}：{cut_reason(e.claim)}（{mark}）")
-        out.append(f"  - 裁判结论：{cut_reason(notes[s]) if notes.get(s) else '（裁判未就此议题给出结论）'}")
+        out.append(f"  - 裁判结论：{cut_reason(notes[s]) if notes.get(s) else '（无）'}")
     return "\n".join(out)
 
 
@@ -203,6 +190,6 @@ def dispute_digest(record_text: str) -> str:
         lines += [f"  - {h}" for h in hist]
         lines.append("- 亲改：" + _judgment(sub.get("审核者亲改稿", ""), ("（审核者未给出",)))
         lines.append("- 复核：" + _judgment(sub.get("第二审核者意见", ""), ("（无）",)))
-        lines.append(f"- 人工裁决：{ruling}")
+        lines.append(f"- 人工裁决（整份记录）：{ruling}")
         paras.append("\n".join(lines))
     return "\n\n".join(paras) if paras else "（无争议记录）"
