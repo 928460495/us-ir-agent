@@ -1011,7 +1011,8 @@ def _load_macro_view(r, as_of: date, client, macro_pr: str, *, industry: str = "
         return MV.assess(client, r.corpus, r.ledger, as_of, macro_pr,
                          judge=client, catalog=catalog,
                          sensitivity=MV.sensitivity_block(r.ledger, r.period, as_of),
-                         industry=MV.industry_block(industry, us=is_us(r.code)))[0]
+                         industry=MV.industry_block(industry, us=is_us(r.code)),
+                         annual_tag="10-K" if is_us(getattr(r, "code", "") or "000000") else "年报")[0]
     if out is None:
         view = run()
     else:
@@ -1029,6 +1030,7 @@ def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None
                    sink: list | None = None, catalog: str = "") -> tuple[str, str, str]:
     """战略分析: 护城河、五力、关键不确定性 → 情景驱动因子。撰写者 + 审核者（子项目四）。"""
     from ir_agent import strategy
+    from ir_agent.market import is_us
 
     sections, sec_err = _load_sections(r)
     if sections is None and r.corpus is None:
@@ -1036,7 +1038,8 @@ def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None
 
     def run():
         return strategy.assess(client, r.ledger, r.period, as_of, sections, spot,
-                               judge=client, catalog=catalog, corpus=r.corpus)[0]
+                               judge=client, catalog=catalog, corpus=r.corpus,
+                               annual_tag="10-K" if is_us(getattr(r, "code", "") or "000000") else "年报")[0]
     if out is None:
         view = run()
     else:
@@ -1059,6 +1062,7 @@ def _load_value_chain(r, as_of: date, client, *, out: Path | None = None,
                       sink: list | None = None, catalog: str = "") -> tuple[str, str, str]:
     """产业链与行业真实规模。撰写者 + 审核者（子项目四）。"""
     from ir_agent import value_chain as VC
+    from ir_agent.market import is_us
 
     sections = getattr(r, "sections", None)
     if r.corpus is None and sections is None:
@@ -1067,7 +1071,8 @@ def _load_value_chain(r, as_of: date, client, *, out: Path | None = None,
 
     def run():
         return VC.analyse(client, r.corpus, r.ledger, r.period, as_of, sections,
-                          judge=client, catalog=catalog)[0]
+                          judge=client, catalog=catalog,
+                          annual_tag="10-K" if is_us(getattr(r, "code", "") or "000000") else "年报")[0]
     if out is None:
         view = run()
     else:
