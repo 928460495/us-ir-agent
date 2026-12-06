@@ -317,3 +317,20 @@ def test_编号在标题后或引文前_仍归该引文():
     # 引文后自带编号时，前面的编号不抢它
     r = P.resolve("〔D:7b21c9〕，「格力空调市占率保持行业第一」〔D:0e344a〕", _corpus(G, H), as_of=AS_OF)
     assert r.docs == [H, G] and r.problems == [] and not r.verbatim
+
+
+# ── Fix round 2 ─────────────────────────────────────────────
+
+def test_后面分句的编号不抢带旧写法出处的引文():
+    """「…」——出处，另一分句〔D:…〕：编号只认紧跟引文的一个出处短语；分句里的旧写法出处照常核，
+    编造的标题/URL 仍判出处不存在。"""
+    for s in ("「瞎编的话」——电器杂志《不存在的刊》，营收增长〔D:7b21c9〕",
+              "「格力空调市占率保持行业第一」——https://bad.com/z，说明渠道改革〔D:7b21c9〕"):
+        r = P.resolve(s, _corpus(G, H), as_of=AS_OF)
+        assert any(p.startswith("出处不存在：") for p in r.problems), s
+        assert H in r.docs and not r.verbatim, s
+    # 标题编造、但引文逐字在 G 里：旧写法本来就退回逐字反查、认作 G（Task 2 之前 328a944 同样
+    # 无问题）。要点是旧写法出处重新被解析 —— G 进 docs，而不是被编号剪掉只剩 H。
+    r = P.resolve("「格力空调市占率保持行业第一」——电器杂志《不存在的刊》，同时营收增长〔D:7b21c9〕",
+                  _corpus(G, H), as_of=AS_OF)
+    assert H in r.docs and G in r.docs and not r.verbatim
