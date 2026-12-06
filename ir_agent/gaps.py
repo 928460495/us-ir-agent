@@ -40,7 +40,7 @@ from ir_agent.formula import flat_factors
 from ir_agent.sources import conclusions
 from ir_agent.sources.conclusions import Article, Conclusion, number_marks
 from ir_agent.sources.openweb import TEXT_LIMIT
-from ir_agent.sources.web import Finding, WebUnavailable
+from ir_agent.sources.web import Finding, WebUnavailable, require_web
 
 DISCLOSED = "已披露"
 ANNUAL = "年报披露"     # ②年报叙述章节命中——文字依据，未必给出数值
@@ -208,6 +208,13 @@ class FactorData:
     clue_status: str = ""
     clue_note: str = ""
     clue_doubt: bool = False
+    # 因子联网结论的审核循环（Task 12）。`disputes`：三轮与升级后仍未解决、交人工的条目 —— 对应的
+    # 结论保留，`claim` 末尾带「待人工裁决」标记；`review`/`escalation`/`loop` 供门② 清单（Task 13）
+    # 列出审核意见与审核者亲改。这几项不落 factors.json：标记本身在 claim 里，人改掉标记 = 已裁决。
+    disputes: list = field(default_factory=list)
+    review: object = None
+    escalation: dict = field(default_factory=dict)
+    loop: object = None
 
 
 def identify(d: Decomposition, ledger: FactLedger, as_of: date) -> list[Factor]:
@@ -409,16 +416,43 @@ def _via_note(core: str, f: Factor) -> str:
 
 
 def _from_web(client, f: Factor, corpus, industry: str, as_of: date, us: bool,
-              base_end: date | None = None) -> FactorData:
-    """④ 联网：模型综合结论 + 引用文章。没有结果返回 MISSING，不抛。"""
+              base_end: date | None = None, judge=None) -> FactorData:
+    """④ 联网：模型综合结论 + 引用文章，经审核者审核（统一审核循环，spec 5.6）。没有结果返回 MISSING，不抛。
+
+    `client` 是开了联网的撰写者（第 2、3 轮补丁里也可以补文章）；`judge` 是审核者，**不给就用
+    `client` 本身** —— 没有不经审核的生产路径。"""
+    from ir_agent import escalation as E
+    from ir_agent import review_loop as RL
+    from ir_agent.assume_review import ReviewStop
+    from ir_agent.sources import conclusions_review as CR
+
+    judge = judge if judge is not None else client
+    cache: dict = {}
     try:
-        got = conclusions.search(client, f.label, f.key, industry, as_of, us=us)
+        require_web()
+        prompt = conclusions.prompt_for(f.label, f.key, industry, as_of, us)
+        raw = client(prompt)
+        first = conclusions.read(raw, as_of, cache)
     except WebUnavailable as e:
         # 能力边界不是故障，整轮研究不该因此停摆。措辞里显式写
         # 「不能联网」而不是只转述异常原文。
         return FactorData(
             factor=f, status=MISSING,
             note=f"不能联网 —— {e} —— 取值为估计，无数据支撑")
+    if not first.items and not first.dropped:        # 一行都没输出 = 没找到，不必审核
+        return FactorData(factor=f, status=MISSING, note="没搜到可用的结论 —— 取值为估计")
+    try:
+        loop = CR.run(client, judge, prompt=prompt, first_raw=raw, factor_label=f.label,
+                      industry=industry, as_of=as_of, base_end=base_end, cache=cache)
+    except ReviewStop as e:
+        return FactorData(factor=f, status=MISSING,
+                          note=f"联网结论未能通过审核流程（{str(e)[:120]}）—— 结论未采纳，取值为估计")
+    got = loop.view
+    res = loop.review
+    if loop.escalated and not loop.disputes:
+        res = E.settle(res, loop.escalation)      # 升级解决了：披露审核者改过什么，不带着第 3 轮的致命项
+    if loop.disputes:
+        CR.apply_disputes(got, loop.draft, loop.disputes)
 
     # ── ④：模型综合结论 + 引用文章（spec 2026-10-13 ②）─────
     # 结论可以综合、可以改写；代码只做了机械比对，结果全是标注。
@@ -449,6 +483,9 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date, us: bool,
     flagged = sum(1 for c in got.items if c.flags())
     note = (f"{len(got.items)} 条模型综合结论，待人工复核"
             + (f"（其中 {flagged} 条带 ⚠）" if flagged else ""))
+    if loop.disputes:
+        note += (f"；{len(loop.disputes)} 项经三轮审核与升级仍有争议，结论保留并带「待人工裁决」标记，"
+                 "不得作为判断项的依据")
     if got.dropped:
         note += "；" + "；".join(got.dropped)
     degraded = any(a.degraded for a in arts)
@@ -458,14 +495,15 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date, us: bool,
                  "被代理劫持，IP 层校验无从进行）——内网地址拦截本轮"
                  "依赖代理侧")
     return FactorData(factor=f, status=EXTERNAL, findings=got.items, note=note,
-                      host_check_degraded=degraded)
+                      host_check_degraded=degraded, disputes=list(loop.disputes),
+                      review=res, escalation=dict(loop.escalation), loop=loop)
 
 
 def collect(client, decomps: list[Decomposition], ledger: FactLedger,
             corpus, industry: str, as_of: date,
             sections=None, annual_url: str = "", us: bool = False,
             pending: frozenset[str] = frozenset(),
-            base_end: date | None = None) -> dict[str, FactorData]:
+            base_end: date | None = None, judge=None) -> dict[str, FactorData]:
     """逐因子采集。已在账本的跳过；缺的依次尝试②年报、③研报、④外部网络。
 
     ②或③命中就不再往下走——先近后远，同时省一次联网调用。`sections`/
@@ -488,7 +526,7 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
         if f.key not in pending or not _via_note(core, f):
             out[f.key] = fd
             return
-        got = _from_web(client, f, corpus, industry, as_of, us, base_end)
+        got = _from_web(client, f, corpus, industry, as_of, us, base_end, judge)
         if got.status != EXTERNAL:
             fd.note += f"（审核判「待采集」，已联网：{got.note}）"
             fd.clue_doubt = True
@@ -558,7 +596,7 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
                 source_excerpt=excerpt), core)
             continue
 
-        out[f.key] = _from_web(client, f, corpus, industry, as_of, us, base_end)
+        out[f.key] = _from_web(client, f, corpus, industry, as_of, us, base_end, judge)
     return out
 
 
@@ -708,6 +746,13 @@ def summary(data: dict[str, FactorData], us: bool = False) -> str:
                   f"（{kinds[1]}），"
                   f"是文字依据，待人工确认原文是否给出具体数值——"
                   f"命中关键词不等于拿到了数值：{'、'.join(textual)}。"]
+
+    marked = [f"{fd.factor.label}：{m}" for fd in data.values() for x in fd.findings
+              if isinstance(x, Conclusion) for m in x.disputed()]
+    if marked:
+        from ir_agent import review_prompts
+        lines += ["", "⚠ 以下因子结论经三轮审核与升级仍有争议，带「待人工裁决」标记：" + "；".join(marked),
+                  review_prompts.DISPUTE_NOTE.strip()]
 
     gaps = [fd.factor.label for fd in data.values() if fd.status == MISSING]
     if gaps:
