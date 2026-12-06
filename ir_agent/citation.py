@@ -222,7 +222,7 @@ def resolves(placeholder: str, ledger: FactLedger, as_of: date) -> bool:
     return True
 
 
-_DISPUTE_MARK = re.compile(r"【待人工裁决：[^】]*】")
+_DISPUTE_MARK = re.compile(r"【待人工裁决：争议记录_[^】#]+\.md#[^】]*】")
 
 
 def audit_bare_numbers(text: str) -> list[str]:

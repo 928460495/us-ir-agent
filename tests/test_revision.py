@@ -140,12 +140,12 @@ def test_删除守卫接在循环里_按本轮点名句数():
     seen = {}
     real = RL.run
 
-    def spy(writer, judge, stage, **kw):
+    def spy(writer, judge, stage, **kw):      # 只取 stage（额度状态保持全新），不跑循环
         seen["stage"] = stage
-        return real(writer, judge, stage, **kw)
+        raise revision.MR.ReviewStop("停", [])
 
     import unittest.mock as mock
-    with mock.patch.object(revision.RL, "run", spy):
+    with mock.patch.object(revision.RL, "run", spy), pytest.raises(RevisionFailed):
         revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], Script("改 S3: " + FIXED_S3), judge=Judge())
     check = seen["stage"].round_check
     gone = "## 公司经营\n风险可控。\n"
@@ -309,3 +309,76 @@ def test_争议标记里的锚点序号不算正文裸数字():
     m = escalation.MARKER.format(module="研报正文", anchor="第1项")
     assert audit_bare_numbers("净利润同比 [[net_profit.yoy@2025FY]]。" + m) == []
     assert audit_bare_numbers("净利润同比 4.5%。" + m) == ["4.5%"]
+
+
+# ── 修复轮 1：不得对整篇正文盲重写 ───────────────────────────────
+
+def _ev():
+    from tests.test_attribution import _ev as ev
+    return ev()
+
+
+def test_无占位符句子的出处违规_带句号定位_不整稿重写():
+    """复现：补丁把 S3 改成「据西南证券研报指出，「…」」（无占位符、出处查不到）。
+    旧实现的「全文校验」没有句号 → 循环整稿重写，撰写者手里没有原文，正文被换成别的东西。"""
+    cat = catalog()
+    cat.evidence = _ev()
+    bad = "改 S3: 净利润降幅大于营收降幅，据西南证券研报指出，「行业景气度已全面回升」。"
+    w = Script(bad, "改 S3: " + FIXED_S3)
+    out, disputes, rounds, notes = revise_in_loop(cat, DRAFT, [ch(PASSAGE)], w, judge=Judge())
+    r1 = rounds[0].code
+    assert r1 and all(v.sentences for v in r1), "本阶段不得产出无句号的代码致命项"
+    assert any(v.sentences == (3,) for v in r1)
+    assert len(rounds) == 2 and "全稿" not in w.prompts[1], "第 2 轮必须是补丁轮"
+    assert [s.text for s in S.split(out)] == [
+        "## 公司经营", "营收同比 [[revenue.yoy@2025FY]]。", FIXED_S3, "风险可控。"]
+
+
+def test_原稿里就有的整稿问题不算撰写者的(): 
+    """原稿本来就有的整稿级问题（这里：出处查不到的转述）不是本轮补丁引入的，不得因此致命。"""
+    from ir_agent import revision
+    cat = catalog()
+    cat.evidence = _ev()
+    orig = "据西南证券研报指出，「行业景气度已全面回升」。\n营收同比 [[revenue.yoy@2025FY]]。\n"
+    assert revision._issues(orig, cat) != []
+    assert revision._issues(orig, cat, original=orig) == []
+
+
+def test_删除过多带句号_且对照原稿而非上一轮():
+    from ir_agent import revision
+    seen = {}
+    real = RL.run
+
+    def spy(writer, judge, stage, **kw):      # 只取 stage（额度状态保持全新），不跑循环
+        seen["stage"] = stage
+        raise revision.MR.ReviewStop("停", [])
+
+    import unittest.mock as mock
+    with mock.patch.object(revision.RL, "run", spy), pytest.raises(RevisionFailed):
+        revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], Script("改 S3: " + FIXED_S3), judge=Judge())
+    check = seen["stage"].round_check
+    half = "## 公司经营\n风险可控。\n"
+    v = check(half, half, {3})        # 与上一轮相同，但比原稿少 2 句，点名只有 1
+    assert v and v[0].subject == "删除过多" and v[0].sentences, "删除过多必须带句号"
+
+
+def test_整稿重写提示词带当前编号稿():
+    """所有环节：整稿重写轮的提示词必须带当前（或最后一份可读的）编了句号的稿子。"""
+    from tests.test_review_loop import Writer, stage as mk
+    w = Writer(["甲。坏", "甲。乙。"])
+    RL.run(w, Judge({}), mk(), max_rounds=2)
+    p = w.prompts[1]
+    assert "输出**全稿**" in p and "[S2] 坏" in p and "[S1] 甲。" in p
+
+    w2 = Writer(["甲。乙。", "改 S1: 坏。", "甲。乙。"])
+    j = Judge({"论点": "致命"}, {}, sentences={"论点": (1,)})
+    RL.run(w2, j, mk(), max_rounds=3)
+    # 第 3 轮的提示词（若是整稿轮）不适用；这里只钉：读不出的稿子之后，提示词里有最后一份可读稿
+    assert any("[S1] 甲。" in q for q in w2.prompts[1:])
+
+
+def test_争议标记只豁免真实形状():
+    from ir_agent.citation import audit_bare_numbers
+    real = escalation.MARKER.format(module="研报正文", anchor="第1项")
+    assert audit_bare_numbers("甲 [[a@b]]。" + real) == []
+    assert audit_bare_numbers("甲 [[a@b]]。【待人工裁决：增长25%】") == ["25%"]

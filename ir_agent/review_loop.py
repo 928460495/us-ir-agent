@@ -184,7 +184,10 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
                 wp = stage.prompt
             elif full:
                 reason = prev_unreadable or "致命项没有对应的句号"
-                wp = (f"{stage.prompt}\n\n{RP.FULL_REDRAFT.format(reason=reason)}\n"
+                # 撰写者手里要有稿子：当前稿读不出时用最后一份读得出的稿（都没有就用当前稿）
+                base = last_ok[0] if (prev_unreadable and last_ok) else draft
+                shown = (f"**当前稿（已编句号）**\n{S.numbered(base)}\n\n" if base.strip() else "")
+                wp = (f"{stage.prompt}\n\n{RP.FULL_REDRAFT.format(reason=reason)}\n{shown}"
                       f"{_feedback(n - 1, prev_verdicts)}\n")
             else:
                 wp = (f"{stage.prompt}\n\n{RP.REVIEW_NOTE}\n**当前稿（已编句号）**\n"

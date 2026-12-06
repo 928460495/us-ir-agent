@@ -27,8 +27,9 @@ from ir_agent import methodology_review as MR
 from ir_agent import review_loop as RL
 from ir_agent import review_prompts as RP
 from ir_agent import sentences as S
-from ir_agent.analyst import (BARE_NUMBER_MSG, NO_REF_MSG, FactCatalog, _violations,
+from ir_agent.analyst import (BARE_NUMBER_MSG, FactCatalog, _violations,
                               audit_bare_numbers)
+from ir_agent.citation import UnresolvedReferenceError, audit_unit_duplication, render
 from ir_agent.debate import _JUDGE_ROLE, _RULES as _DEBATE_RULES, Challenge
 from ir_agent.methodology_review import Verdict
 
@@ -95,7 +96,7 @@ _REVIEW_RULES = (
 """ + RP.REVIEW_FORMAT)
 
 
-def delete_guard(before: str, after: str, named: int) -> list[Verdict]:
+def delete_guard(before: str, after: str, named: int, sentences: tuple = ()) -> list[Verdict]:
     """本轮净删句数 > 本轮被点名的句数 → 代码致命「删除过多」。
 
     取代旧的「丢章节、缩水 40%」守卫（spec 5.6）：茅台那次回写把八节掏成三节，因为「被质疑的原句
@@ -107,33 +108,61 @@ def delete_guard(before: str, after: str, named: int) -> list[Verdict]:
     return [Verdict("代码", "删除过多", "致命",
                     f"本轮删去了 {removed} 句，超过被点名的 {named} 句；"
                     "被点名之外的句子不得删除，保留仍然成立的分析，只改站不住的那几句。",
-                    origin="code")]
+                    sentences=tuple(sentences), origin="code")]
 
 
-def _issues(draft: str, catalog: FactCatalog) -> list[Verdict]:
+def _sentence_problems(text: str, catalog: FactCatalog) -> list[str]:
+    """单句的占位符契约问题。与 `_violations` 同一副闸门，但**不走「没有占位符就只报
+    NO_REF」的短路**：无占位符的句子（如「据某研报指出，「…」」）照样要核出处。"""
+    out: list[str] = []
+    bare = audit_bare_numbers(text)
+    if bare:
+        out.append(BARE_NUMBER_MSG + "、".join(str(b) for b in bare[:10]))
+    if catalog.ledger is not None and catalog.as_of is not None:
+        try:
+            render(text, catalog.ledger, as_of=catalog.as_of)
+        except UnresolvedReferenceError as e:
+            out.append(f"以下引用在事实账本中不存在，属于伪造：{e}")
+        dup = audit_unit_duplication(text, catalog.ledger, catalog.as_of)
+        if dup:
+            out.append("以下占位符后重复写了单位（渲染值已自带单位）：" + "、".join(dup[:8]))
+    if catalog.evidence is not None:
+        from ir_agent.attribution import audit as audit_attribution
+        out += audit_attribution(text, catalog.evidence)
+    return out
+
+
+def _issues(draft: str, catalog: FactCatalog, original: str | None = None) -> list[Verdict]:
     """正文只许占位符：沿用 `analyst._violations`（裸数字、未知占位符、重复单位、出处）。
 
-    整稿核对不过时，逐句定位：每个有问题的句子一条代码致命项（标题带句号，同轮内唯一），
-    补丁路径才点得到名；定位不到的整稿问题记为无句号的「全文校验」。"""
+    整稿核对不过时，逐句定位（`_sentence_problems`）：每个有问题的句子一条代码致命项（标题带句号，
+    同轮内唯一）。**本阶段绝不产出没有句号的代码致命项**（没有句号会让循环整稿重写，而撰写者手里
+    没有原文）：仍定位不到的整稿问题，挂到「本轮改过的句子」上 —— 未点名的句子与原稿逐字相同，
+    新问题只可能在改过的句子里。给了 `original` 时，原稿里就有的问题（逐句相同的句子、
+    原稿整稿级问题）不是撰写者造成的，不计。"""
     whole = _violations(draft, catalog)
     if not whole:
         return []
+    old_texts = {s.text for s in S.split(original)} if original is not None else set()
+    old_whole = set(_violations(original, catalog)) if original is not None else set()
+    sents = S.split(draft)
+    changed = tuple(k for k, s in enumerate(sents, 1) if s.text not in old_texts) \
+        if original is not None else tuple(range(1, len(sents) + 1))
     out: list[Verdict] = []
-    if whole != [NO_REF_MSG]:
-        for k, sent in enumerate(S.split(draft), 1):
-            why = []
-            bare = audit_bare_numbers(sent.text)
-            if bare:
-                why.append(BARE_NUMBER_MSG + "、".join(str(b) for b in bare[:10]))
-            why += [v for v in _violations(sent.text, catalog)
-                    if v != NO_REF_MSG and not v.startswith(BARE_NUMBER_MSG)]
-            if why:
-                out.append(Verdict("代码", f"S{k} 校验", "致命", "；".join(why),
-                                   suggest="数字一律写占位符 [[字段@期间]]（清单内的字段），"
-                                           "或删去这个数字",
-                                   sentences=(k,), origin="code"))
-    if not out:
-        out.append(Verdict("代码", "全文校验", "致命", "；".join(whole), origin="code"))
+    for k, sent in enumerate(sents, 1):
+        if sent.text in old_texts:
+            continue
+        why = _sentence_problems(sent.text, catalog)
+        if why:
+            out.append(Verdict("代码", f"S{k} 校验", "致命", "；".join(why),
+                               suggest="数字一律写占位符 [[字段@期间]]（清单内的字段），"
+                                       "或删去这个数字；引述须是资料里确有的原文",
+                               sentences=(k,), origin="code"))
+    rest = [w for w in whole if w not in old_whole]
+    if not out and rest and changed:
+        out.append(Verdict("代码", "改动句校验", "致命", "；".join(rest),
+                           suggest="本轮改过的句子引入了整稿核对不过的问题，请据此改正",
+                           sentences=changed, origin="code"))
     return out
 
 
@@ -182,16 +211,24 @@ def revise_in_loop(catalog: FactCatalog, draft: str, challenges: list[Challenge]
 
     facts = catalog.render_for_prompt()
     state = {"items": items}
+    allowed = {"n": 0}
+
+    def round_check(old: str, new: str, named: set) -> list:
+        # 对照**原稿**累计：每轮点名的句数累加成总额度，净删句数不得超过它（逐轮比较会被分轮蚕食绕过）。
+        allowed["n"] += len(named)
+        sents = tuple(sorted(named)) or tuple(range(1, len(S.split(new)) + 1))
+        return delete_guard(draft, new, allowed["n"], sents)
+
     stage = RL.Stage(
         name="辩论回写",
         prompt=((materials + "\n\n" if materials else "") + f"{_RULES}\n**可用事实**\n{facts}\n"),
         read=lambda raw: SimpleNamespace(read_notes=[], text=raw),
         facts=lambda view: [],
         checklist=lambda view: list(state["items"]),
-        code_issues=lambda text, view: _issues(text, catalog),
+        code_issues=lambda text, view: _issues(text, catalog, original=draft),
         rules=_REVIEW_RULES, kinds=(KIND,), materials=materials, catalog=facts,
         hay=f"{draft}\n{materials}\n{facts}",
-        round_check=lambda old, new, named: delete_guard(old, new, len(named)))
+        round_check=round_check)
 
     def writer(prompt: str) -> str:
         return _strip_preamble_lines(client(prompt))
