@@ -435,13 +435,19 @@ def disclosure_lines(record: dict) -> list[str]:
 
 
 def settle(res, record: dict):
-    """升级无争议（致命项都解决了）之后，审核结果要反映最终状态：第 3 轮的致命项按升级结果改判
-    为「提醒」并写明去向，附上升级记录。**不改审核者的原话**，只改结论级别并在理由前加说明。"""
+    """升级无争议（致命项都解决了）之后，审核结果要反映最终状态：**只有记录里明确「已解决」
+    或「不成立」的条目**，才把第 3 轮的致命项改判为「提醒」并写明去向。没有记录条目的致命项
+    原样保留（不撒谎说「终稿已核对」）；亲改稿读不出、退回第 3 稿时（记录里有「合成稿读不出」），
+    什么都不改判 —— 致命项还在稿里（R4）。
+
+    例外：升级前轮次里被拒的补丁（`补丁格式`，代码致命）本来就没进稿，终稿由升级重新合成并
+    核对过，照事实改判并如实注明。**不改审核者的原话**，只改级别并在理由前加说明。"""
     import dataclasses
 
+    unreadable = "合成稿读不出" in (record or {})
     out = []
     for v in res.verdicts:
-        if v.level != "致命":
+        if v.level != "致命" or unreadable:
             out.append(v)
             continue
         e = (record or {}).get(f"[{v.kind}] {v.subject}")
@@ -450,8 +456,11 @@ def settle(res, record: dict):
             note = "（升级后已解决：审核者亲改，第二审核者复核通过）"
         elif final == FINAL_DISMISSED:
             note = "（升级后不成立：第二审核者撤销致命）"
+        elif v.origin == "code" and v.subject == RL.FORMAT:
+            note = "（补丁格式问题：被拒的补丁没有进稿，终稿由升级重新合成并核对）"
         else:
-            note = "（升级前轮次中出现，终稿已重新核对，无此项）"
+            out.append(v)
+            continue
         out.append(dataclasses.replace(v, level="提醒", why=f"{note}{v.why}"))
     return dataclasses.replace(res, verdicts=out, escalation=dict(record or {}))
 

@@ -224,3 +224,27 @@ def test_争议稿按消息存成assumptions_json_走第二阶段_不送审不�
     assert o.phase == "value"
     assert any("估值（测试里不建模）" in x for x in o.skipped), o.skipped
     assert not any("未经审核" in x or "送审" in x for x in o.skipped)
+
+
+def test_升级稿读不出_门三停下写争议记录_不写审核通过(tmp_path, monkeypatch):
+    from ir_agent import assume, full
+    _setup5(monkeypatch)
+    real = assume.parse
+
+    def parse(text, *a, **k):
+        if "不可读" in text:
+            raise assume.AssumeFailed("稿子读不出")
+        return real(text, *a, **k)
+    monkeypatch.setattr(assume, "parse", parse)
+
+    class C(_EscClient):
+        def __call__(self, prompt):
+            if prompt.startswith("下列你判为致命的条目"):
+                return "[后果] 营收路径\n改 S1: " + self.rows.splitlines()[0] + " 不可读"
+            return super().__call__(prompt)
+    judge = Judge({("后果", "营收路径"): "致命"}, sentences={("后果", "营收路径"): (1,)})
+    msg, arts = _propose(tmp_path, C(_full_rows(), judge))
+    assert (tmp_path / "争议记录_DCF判断项.md").exists() and "争议记录_DCF判断项.md" in msg
+    assert not (tmp_path / full.ASSUMPTIONS_REVIEW_JSON).exists()
+    assert not (tmp_path / full.ASSUMPTIONS_JSON).exists()
+    assert full.ASSUMPTIONS_ART not in arts

@@ -576,3 +576,32 @@ def test_补充致命缺句号_要求补答():
     with pytest.raises(AR.ReviewIncomplete, match="没写句号.*第 1 条"):
         AR.parse("补充：致命　问题　建议：改", [], require_sentences=True)
     assert AR.parse("补充：致命　问题　建议：改", [])[0].sentences == ()
+
+
+class TestUnreadableEscalatedDraft:
+    """升级的亲改稿读不出 → 退回第 3 稿，原致命仍在 → 当场停下带争议（复审二）。"""
+
+    def test_fill_and_review停下带争议_不是通过(self, monkeypatch):
+        from ir_agent import review_prompts as RP
+        real = assume.parse
+
+        def parse(text, *a, **k):
+            if "不可读" in text:
+                raise assume.AssumeFailed("稿子读不出")
+            return real(text, *a, **k)
+        monkeypatch.setattr(assume, "parse", parse)
+
+        class J(Judge):
+            def __call__(self, prompt):
+                if prompt.startswith(RP.SECOND_REVIEW[:10]):
+                    return "[后果] 营收路径：原判定 成立　修改稿 已解决　亲改后没问题"
+                if prompt.startswith(RP.SELF_EDIT[:10]):
+                    return "[后果] 营收路径\n改 S1: " + _row(1) + " 不可读"
+                return super().__call__(prompt)
+        j = J({("后果", "营收路径"): "致命"}, sentences={("后果", "营收路径"): (1,)})
+        with pytest.raises(AR.ReviewStop) as e:
+            _run(_Filler(_draft(), "改 S1: " + _row(1)), j)
+        s = e.value
+        assert s.disputed and [(d.kind, d.item) for d in s.disputes] == [("后果", "营收路径")]
+        assert "合成稿读不出" in s.loop.escalation
+        assert s.last is not None and s.last.rows, "退回第 3 稿，可当底稿"
