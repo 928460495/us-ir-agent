@@ -604,3 +604,122 @@ def test_旧目录旧写法_code_issues_传章节不新增致命():
     new = Q.code_issues_for(draft, sections=_GREE_SECS, **kw)
     assert [(v.subject, v.level) for v in new] == [(v.subject, v.level) for v in old]
     assert [v.subject for v in new] == ["S3 出处"]
+
+
+# ── Task 4 fix round 1：争议记录渲染编号（Finding A）、后续阶段章节页码（Finding B）──
+
+_ID_ITEM = "第1条 成本优势〔D:0e344a〕"
+
+
+def _id_disputed_view():
+    """争议条目、各轮记录、亲改稿都带资料编号的交人工稿。"""
+    from ir_agent import escalation as E
+    from ir_agent import review_loop as RL
+    d = E.Dispute("护城河", _ID_ITEM, (2,),
+                  history=["第1轮：S2 「精准高效」〔年报·核心竞争力分析〕 致命：出处不存在：《不存在的刊》"
+                           "（最接近：〔D:0e344a〕）"],
+                  self_edit="护城河: 成本优势 | 窄 | 「格力空调市占率保持行业第一」〔D:0e344a〕",
+                  second="仍致命", anchor=E.anchor_of(_ID_ITEM))
+    res = ReviewResult(verdicts=[Verdict("护城河", _ID_ITEM, "致命", "论据不足", sentences=(2,))],
+                       rounds=3, fingerprint=Q.fingerprint(FINAL))
+    rounds = [RL.LoopRound(1, "撰写者第一稿原文。", "撰写者第一稿原文。"),
+              RL.LoopRound(3, "撰写者第三轮补丁原文", FINAL)]
+    loop = RL.LoopResult(view=None, draft=FINAL, review=res, rounds=list(rounds),
+                         disputes=[d], escalated=True, escalation={_ID_ITEM: "仍致命"})
+    v = _View(FINAL)
+    v.review, v.disputes, v.loop = res, [d], loop
+    v.rounds = [rounds[0], RL.LoopRound(3, FINAL, FINAL)]
+    return v
+
+
+def test_争议记录渲染编号_读回不受影响(tmp_path):
+    from types import SimpleNamespace
+
+    from ir_agent import escalation as E
+    from ir_agent import round_digest
+
+    r = SimpleNamespace(code="000651", corpus=_gcorpus(_GD), section_pages={"核心竞争力分析": 11})
+    full._qual_module(tmp_path, prefix="strategy", label="战略分析", corpus=_gcorpus(_GD),
+                      parse=lambda raw: _View(raw), facts=lambda v: [], run=_id_disputed_view,
+                      render=lambda t: full._render_ids(r, t))
+    rec = (tmp_path / "争议记录_战略分析.md").read_text(encoding="utf-8")
+    assert "〔D:" not in rec and "〔年报·" not in rec
+    assert "电器杂志《空调行业竞争格局》（2026-05-04）" in rec
+    assert "年报·核心竞争力分析（原文第 11 页）" in rec
+    # 读回一：门② 的 _RECORD_HEAD —— 锚点与稿子里标记的锚点一致
+    heads = full._RECORD_HEAD.findall(rec)
+    anchor = E.anchor_of(_ID_ITEM)
+    assert [(k, a) for k, _it, a in heads] == [("护城河", anchor)]
+    # 读回二：稿子里的 MARKER_RE（稿子本身保留编号写法，不渲染）
+    marks = E.unresolved([tmp_path / "strategy.md"])
+    assert marks and full._marker_anchor(marks[0]) == anchor
+    # 读回三：「请选择」勾选（材料包与 round_digest）
+    (tmp_path / "争议记录_战略分析.md").write_text(rec.replace("- [ ] 采用撰写者稿", "- [x] 采用撰写者稿"),
+                                                 encoding="utf-8")
+    dig = round_digest.dispute_digest((tmp_path / "争议记录_战略分析.md").read_text(encoding="utf-8"))
+    assert dig.rstrip().endswith("人工裁决（整份记录）：采用撰写者稿")
+    # 结构化记录（程序读回的 json）保留编号原样
+    loop = json.loads((tmp_path / "strategy_loop.json").read_text(encoding="utf-8"))
+    assert loop["disputes"][0]["item"] == _ID_ITEM
+
+
+def test_定性与分解式的争议记录都接上渲染():
+    import inspect
+    for f in (full._load_macro_view, full._load_strategy, full._load_value_chain):
+        assert "render=" in inspect.getsource(f), f.__name__
+    assert "render=" in inspect.getsource(full._research_methodology)
+
+
+def _secs11():
+    from ir_agent.sources.annual_sections import Section, SectionSet
+    return SectionSet(code="000651", pages=200, sections={"core_competency": Section(
+        key="core_competency", label="核心竞争力分析", heading="h", page=11, text="精准")})
+
+
+def test_章节页码存进state_后续阶段读回(tmp_path):
+    from types import SimpleNamespace
+
+    r1 = SimpleNamespace(code="000651", period="2025FY", sections=_secs11())
+    full._save_state(tmp_path, "000651", r1, _AS_OF, {}, {})
+    st = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert st["section_pages"] == {"核心竞争力分析": 11}
+    r2 = SimpleNamespace(code="000651", sections=None, corpus=None)       # 后续阶段：不重读年报
+    full._restore_section_pages(r2, tmp_path)
+    assert full._id_kw(r2)["sections_pages"] == {"核心竞争力分析": 11}
+    assert full._render_ids(r2, "〔年报·核心竞争力分析〕") == "年报·核心竞争力分析（原文第 11 页）"
+
+
+def test_旧目录没有页码表_照常渲染不带页码(tmp_path):
+    from types import SimpleNamespace
+
+    r = SimpleNamespace(code="000651", sections=None, corpus=None)
+    full._restore_section_pages(r, tmp_path)                              # 没有 state.json
+    assert full._render_ids(r, "〔年报·核心竞争力分析〕") == "年报·核心竞争力分析"
+    (tmp_path / "state.json").write_text(json.dumps({"md": {}, "section_pages": "坏"}), encoding="utf-8")
+    full._restore_section_pages(r, tmp_path)
+    assert full._render_ids(r, "〔年报·核心竞争力分析〕") == "年报·核心竞争力分析"
+    (tmp_path / "state.json").write_text("{坏", encoding="utf-8")
+    full._restore_section_pages(r, tmp_path)
+    assert full._render_ids(r, "〔年报·核心竞争力分析〕") == "年报·核心竞争力分析"
+
+
+def test_后续阶段重出阅读版与研报材料包带页码(tmp_path):
+    """run_views / run_assume（_restore_corpus sections=False）与 run_valuation 不重读年报：读回页码表。"""
+    import inspect
+    from types import SimpleNamespace
+
+    from ir_agent import materials
+    from ir_agent.ledger import FactLedger
+
+    full._save_state(tmp_path, "000651", SimpleNamespace(code="000651", period="2025FY", sections=_secs11()),
+                     _AS_OF, {}, {})
+    (tmp_path / "strategy.md").write_text("护城河: 成本优势 | 窄 | 「精准」〔年报·核心竞争力分析〕", encoding="utf-8")
+    r = SimpleNamespace(code="000651", ledger=FactLedger(), as_of=_AS_OF, corpus=None, sections=None)
+    full._restore_section_pages(r, tmp_path)
+    full._readable_views(r, tmp_path, {}, {}, [])
+    t = (tmp_path / "strategy_阅读版.md").read_text(encoding="utf-8")
+    assert "年报·核心竞争力分析（原文第 11 页）" in t
+    pack, _ = materials.build_pack(tmp_path, r.ledger, _AS_OF, stage="report", **full._id_kw(r))
+    assert "年报·核心竞争力分析（原文第 11 页）" in pack
+    assert "_restore_section_pages(" in inspect.getsource(full._restore_corpus)
+    assert "_restore_section_pages(" in inspect.getsource(full.run_valuation)

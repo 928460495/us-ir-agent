@@ -881,9 +881,23 @@ def _annual_tag(r) -> str:
 def _id_kw(r) -> dict:
     """`render_ids` 系列的参数：本次语料库、章节页码（年报叙述章节没读时为 None：章节编号只渲染名称）、年报标签。"""
     from ir_agent import provenance
-    return dict(corpus=getattr(r, "corpus", None),
-                sections_pages=provenance.section_pages(getattr(r, "sections", None)),
-                annual_tag=_annual_tag(r))
+    secs = getattr(r, "sections", None)
+    pages = (provenance.section_pages(secs) if secs is not None
+             else getattr(r, "section_pages", None))      # 后续阶段不重读年报：用 state.json 里存的页码表
+    return dict(corpus=getattr(r, "corpus", None), sections_pages=pages, annual_tag=_annual_tag(r))
+
+
+def _restore_section_pages(r, out: Path) -> None:
+    """读回第一、二次调用存进 `state.json` 的章节页码表（`section_pages`），挂到 `r.section_pages`。
+    后续阶段（重出阅读版、判断项、估值、研报）不重读、不重解析年报 PDF，章节编号照样渲染出「原文第 N 页」。
+    旧目录没有这一项、或读不出来：不挂，章节编号按名称渲染（不带页码），不报错。"""
+    try:
+        got = json.loads((Path(out) / STATE).read_text(encoding="utf-8")).get("section_pages")
+        pages = {str(k): int(v) for k, v in got.items()} if isinstance(got, dict) else None
+    except (OSError, ValueError, TypeError, AttributeError):
+        pages = None
+    if pages is not None:
+        r.section_pages = pages
 
 
 def _render_ids(r, text: str) -> str:
@@ -1042,7 +1056,8 @@ def _load_macro_view(r, as_of: date, client, macro_pr: str, *, industry: str = "
         view, st = _qual_module(
             out, prefix="macro_view", label="宏观定性", corpus=r.corpus,
             parse=lambda raw: MV.parse(raw, r.corpus),
-            facts=lambda v: MV.facts(v, r.ledger, as_of, r.corpus), run=run)
+            facts=lambda v: MV.facts(v, r.ledger, as_of, r.corpus), run=run,
+            render=lambda t: _render_ids(r, t))
         if sink is not None:
             sink.append(st)
     view.conflicts = MV.cross_check(view, r.ledger, as_of)
@@ -1062,6 +1077,7 @@ def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None
         return strategy.assess(client, r.ledger, r.period, as_of, sections, spot,
                                judge=client, catalog=catalog, corpus=r.corpus,
                                annual_tag=_annual_tag(r))[0]
+    r.sections = sections           # 先挂上：争议记录渲染章节编号要页码
     if out is None:
         view = run()
     else:
@@ -1070,12 +1086,11 @@ def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None
             parse=lambda raw: strategy.parse(raw, r.corpus),
             facts=lambda v: strategy.facts(v, r.ledger, strategy.annual_text(sections),
                                            as_of, r.corpus),
-            run=run)
+            run=run, render=lambda t: _render_ids(r, t))
         if sink is not None:
             sink.append(st)
     view.unquantified = [f for f in strategy.Force
                          if f not in strategy.anchors(r.ledger, r.period, as_of, spot)]
-    r.sections = sections
     r.strategy_view = view          # 情景分析要用它识别出的关键不确定性
     return _marked_summary(view), _marked_summary(view), sec_err
 
@@ -1101,7 +1116,7 @@ def _load_value_chain(r, as_of: date, client, *, out: Path | None = None,
             out, prefix="value_chain", label="产业链", corpus=r.corpus,
             parse=lambda raw: VC.parse(raw, r.corpus),
             facts=lambda v: VC.facts(v, r.ledger, body, as_of, r.corpus, r.period),
-            run=run)
+            run=run, render=lambda t: _render_ids(r, t))
         if sink is not None:
             sink.append(st)
     view.conflicts = VC.cross_check(view, r.ledger, r.period, as_of)
@@ -2257,8 +2272,10 @@ def _marker_anchor(marker: str) -> str:
     return marker.rstrip("】").rpartition("#")[2]
 
 
-def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, run):
+def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, run, render=None):
     """一个定性模块的落盘、沿用与停下（spec 五）。返回 (结论, 审核状态)。
+
+    `render`：写人读的 `争议记录_<模块>.md` 前的渲染（资料编号换回标题）；稿子与 `*_loop.json` 保留原文。
 
     - `<prefix>.md` 已在 → 读回、**不调模型**：指纹与审核记录一致则沿用审核结论（语料库
       若已变，重核依据并标出核对不过的处数）；不一致或没有审核记录 → 「人工修改后未经
@@ -2336,7 +2353,8 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
                 if hasattr(view, k):
                     setattr(marked, k, getattr(view, k))
             view = marked
-        record = escalation.write_record(out, label, disputes, howto=escalation.HOWTO_QUAL)
+        record = escalation.write_record(out, label, disputes, howto=escalation.HOWTO_QUAL,
+                                         render=render)
     res_f.write_text(raw, encoding="utf-8")
     if disputes:
         view.review.fingerprint = Q.fingerprint(raw)    # 对得上带标记的稿子，阅读版才列审核意见
@@ -2422,6 +2440,10 @@ def _save_state(out: Path, code: str, r, as_of: date, md: dict, pr: dict,
     old = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     old.update({"code": code, "period": r.period, "as_of": as_of.isoformat(),
                 "md": md, "pr": pr})
+    if getattr(r, "sections", None) is not None:
+        # 章节页码表：后续阶段渲染 `〔年报·章节〕` 要「原文第 N 页」，又不重读年报（`_restore_section_pages`）
+        from ir_agent import provenance
+        old["section_pages"] = provenance.section_pages(r.sections)
     if upheld is not None:
         old["upheld"] = upheld
     # 子项目四：人工修改后未经审核的定性模块，第二阶段写进研报附录。
@@ -2451,6 +2473,7 @@ def _restore_corpus(r, out: Path, md: dict, *, sections: bool) -> list[str]:
     """
     skipped = _restore_openweb(r, out)
     skipped += _restore_announce(r, out)
+    _restore_section_pages(r, out)
     if sections:
         secs, err = _load_sections(r)
         if secs is not None:
@@ -2873,7 +2896,8 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
         record = escalation.write_record(
             out, "驱动因子分解", disputes,
             howto="逐项裁决后，" + _DRIVERS_HOWTO.format(disputed=DRIVERS_DISPUTED_MD,
-                                                       drivers=DRIVERS_MD) + "。")
+                                                       drivers=DRIVERS_MD) + "。",
+            render=lambda t: _render_ids(r, t))
         disputed = out / DRIVERS_DISPUTED_MD
         disputed.write_text(methodology.to_markdown(m), encoding="utf-8")
         raise MethodologyStop(
@@ -4396,6 +4420,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
     # 与 `_restore_announce` 的 docstring。**必须是 `skipped +=`**：
     # 裸调用时文档照样读回，但三种零文档措辞永远进不了产物清单。
     skipped += _restore_announce(r, out)
+    _restore_section_pages(r, out)        # 阅读版、研报材料包里的章节编号要页码（不重读年报）
 
     # 基期毛利率也要在重建之后再取——gross_margin 同样来自派生层。
     # I4：取「最近一个完整年度」，不跟着 r.period 走——同一个理由见
