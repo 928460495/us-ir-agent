@@ -125,3 +125,133 @@ def test_综合与转述各写法_仍按转述解析():
         assert r.docs == [A] and not r.verbatim and r.problems == [], t
     r = P.resolve("转述 《建材周报》", C(A), as_of=AS_OF)
     assert r.problems and r.problems[0].startswith("出处不存在：")
+
+
+# ── 资料编号〔D:…〕〔年报·…〕（spec 2026-12-06 出处编号）──────────────
+
+from ir_agent.sources.external import Corpus, Document, Tier  # noqa: E402
+
+
+def _doc(doc_id, title, text, pub=date(2026, 5, 4), publisher="电器杂志", tier=Tier.MEDIA):
+    return Document(doc_id=doc_id, url=f"https://x.com/{doc_id}", title=title,
+                    publisher=publisher, tier=tier, published=pub, retrieved=AS_OF, text=text)
+
+
+G = _doc("ow_0e344a608a8b", "空调行业竞争格局", "格力空调市占率保持行业第一，渠道改革持续推进")
+H = _doc("ann_7b21c9d0aa11", "2025年年度报告摘要", "公司营业收入同比增长", publisher="格力电器",
+         tier=Tier.COMPANY, pub=date(2026, 4, 30))
+LATE = _doc("ow_99aa11bb22cc", "下半年展望", "下半年需求回暖", pub=date(2027, 1, 1))
+SECS = {"核心竞争力分析": "公司坚持自主创新，掌握核心科技",
+        "所处行业情况（管理层自述）": "家电行业进入存量竞争阶段",
+        "未来发展的讨论与分析": "公司将继续推进多元化"}
+
+
+def _corpus(*docs):
+    c = Corpus(as_of=AS_OF)
+    c.docs.extend(docs)          # 直接放入：晚于研究时点的文档用来测时点核对
+    return c
+
+
+def test_编号精确命中_逐字可核():
+    r = P.resolve("「格力空调市占率保持行业第一」〔D:0e344a〕", _corpus(G, H), as_of=AS_OF)
+    assert r.docs == [G] and r.verbatim and r.problems == []
+
+
+def test_编号不存在_给最接近():
+    r = P.resolve("「格力空调市占率保持行业第一」〔D:ffffff〕", _corpus(G, H), as_of=AS_OF)
+    assert r.docs == [] and len(r.problems) == 1
+    assert r.problems[0].startswith("出处不存在：〔D:ffffff〕（最接近：〔D:")
+
+
+def test_编号文档晚于研究时点():
+    r = P.resolve("「下半年需求回暖」〔D:99aa11〕", _corpus(G, LATE), as_of=AS_OF)
+    assert r.problems and r.problems[0].startswith("出处晚于研究时点：")
+
+
+def test_括号与冒号宽松():
+    for s in ("「格力空调市占率保持行业第一」[D:0e344a]",
+              "「格力空调市占率保持行业第一」【D：0e344a】",
+              "「格力空调市占率保持行业第一」（D:0e344a）",
+              "「格力空调市占率保持行业第一」(D：0e344a)",
+              "「格力空调市占率保持行业第一」——〔D:0e344a〕"):
+        r = P.resolve(s, _corpus(G, H), as_of=AS_OF)
+        assert r.docs == [G] and r.verbatim and r.problems == [], s
+
+
+def test_多抄少抄一位_唯一前缀命中():
+    for s in ("〔D:0e344a6〕", "〔D:0e344〕"):
+        r = P.resolve(f"「格力空调市占率保持行业第一」{s}", _corpus(G, H), as_of=AS_OF)
+        assert r.docs == [G] and r.problems == [], s
+    r = P.resolve("「格力空调市占率保持行业第一」〔D:0e34〕", _corpus(G, H), as_of=AS_OF)
+    assert r.docs == [] and r.problems[0].startswith("出处不存在：〔D:0e34〕")
+    # 前缀不唯一：两篇都以 0e344 开头 → 不存在
+    G2 = _doc("ow_0e344b000000", "另一篇", "别的内容")
+    r = P.resolve("「格力空调市占率保持行业第一」〔D:0e344〕", _corpus(G, G2), as_of=AS_OF)
+    assert r.docs == [] and r.problems[0].startswith("出处不存在：")
+
+
+def test_年报章节编号_含全角括号与前缀():
+    r = P.resolve("「家电行业进入存量竞争阶段」〔年报·所处行业情况（管理层自述）〕",
+                  _corpus(G), as_of=AS_OF, sections=SECS)
+    assert r.problems == [] and r.verbatim and len(r.docs) == 1
+    assert r.docs[0].text == SECS["所处行业情况（管理层自述）"]
+    r = P.resolve("「家电行业进入存量竞争阶段」〔年报·所处行业情况〕",
+                  _corpus(G), as_of=AS_OF, sections=SECS)
+    assert r.problems == [] and r.verbatim
+    r = P.resolve("「公司坚持自主创新」【年报·核心竞争力分析】", _corpus(G), as_of=AS_OF, sections=SECS)
+    assert r.problems == [] and r.verbatim
+    r = P.resolve("「公司坚持自主创新」〔年报·核心竞争力〕", _corpus(G), as_of=AS_OF, sections=SECS)
+    assert r.problems == [] and r.verbatim                    # 少写一截：唯一前缀
+    r = P.resolve("「公司坚持自主创新」〔年报·竞争优势〕", _corpus(G), as_of=AS_OF, sections=SECS)
+    assert r.docs == [] and r.problems[0].startswith("出处不存在：〔年报·竞争优势〕")
+    # us：10-K 章节
+    r = P.resolve("「公司坚持自主创新」〔10-K·核心竞争力分析〕", _corpus(G), as_of=AS_OF,
+                  sections=SECS, annual_tag="10-K")
+    assert r.problems == [] and r.verbatim
+
+
+def test_年报整份编号():
+    r = P.resolve("「全年收入增长」〔年报〕", _corpus(G), annual="全年收入增长 12%", as_of=AS_OF)
+    assert r.problems == [] and r.verbatim and r.docs[0].text == "全年收入增长 12%"
+    r = P.resolve("「全年收入增长」〔10-K〕", _corpus(G), annual="全年收入增长 12%", as_of=AS_OF,
+                  annual_tag="10-K")
+    assert r.problems == [] and r.verbatim
+
+
+def test_格力实跑原句_旧写法仍判不存在但提示编号():
+    s = "「公司坚持自主创新，掌握核心科技」——年报·核心竞争力分析"
+    r = P.resolve(s, _corpus(G, H), annual="", as_of=AS_OF)
+    assert r.docs == [] and len(r.problems) == 1
+    p = r.problems[0]
+    assert p.startswith("出处不存在：年报·核心竞争力分析——出处须写资料编号（如〔D:0e344a〕）")
+    # 有章节表时给出可照抄的章节编号
+    r = P.resolve(s, _corpus(G, H), annual="", as_of=AS_OF, sections=SECS)
+    assert r.problems[0].startswith("出处不存在：") and "出处须写资料编号" in r.problems[0]
+    assert "最接近：〔年报·核心竞争力分析〕" in r.problems[0]
+    # 旧写法写错标题：最接近给编号而不是标题
+    r = P.resolve("「随便」——电器杂志《空调行业竞争格局分析》", _corpus(G, H), as_of=AS_OF)
+    assert "出处须写资料编号" in r.problems[0] and "最接近：〔D:0e344a〕" in r.problems[0]
+
+
+def test_一句里编号与旧写法并存():
+    s = "「格力空调市占率保持行业第一」〔D:0e344a〕；「全年收入增长」——年报"
+    r = P.resolve(s, _corpus(G, H), annual="全年收入增长 12%", as_of=AS_OF)
+    assert r.problems == [] and r.verbatim and len(r.docs) == 2 and r.docs[0] is G
+    s = "「格力空调市占率保持行业第一」〔D:ffffff〕；「随便」——《不存在的东西》"
+    r = P.resolve(s, _corpus(G, H), as_of=AS_OF)
+    assert len(r.problems) == 2 and all(p.startswith("出处不存在：") for p in r.problems)
+    assert not r.verbatim
+
+
+def test_转述后跟多个编号():
+    r = P.resolve("渠道改革推进、营收增长，转述〔D:0e344a〕〔D:7b21c9〕", _corpus(G, H), as_of=AS_OF)
+    assert r.docs == [G, H] and not r.verbatim and r.problems == []
+
+
+def test_render_ids():
+    t = P.render_ids("份额第一〔D:0e344a〕；创新〔年报·核心竞争力分析〕；〔D:ffffff〕；〔年报〕",
+                     _corpus(G, H), sections_pages={"核心竞争力分析": 11})
+    assert t == ("份额第一电器杂志《空调行业竞争格局》（2026-05-04）；"
+                 "创新年报·核心竞争力分析（原文第 11 页）；〔D:ffffff〕；年报")
+    assert P.render_ids("〔10-K·核心竞争力分析〕", _corpus(G), sections_pages={"核心竞争力分析": 0},
+                        annual_tag="10-K") == "10-K·核心竞争力分析"
