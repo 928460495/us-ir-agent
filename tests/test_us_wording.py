@@ -72,3 +72,15 @@ def test_只报合并SGA时DOL可算():
 def test_sec_gov上的公司文件不算官方来源(url):
     # 审查 I3：EDGAR 上是公司文件（管理层表述），不是政府发布的事实与政策
     assert tier_of_url(url) is Tier.MEDIA
+
+
+def test_辩论依据整份10K_显示10K原文不是年报原文():
+    """终审 M3：〔10-K〕整份引用的出处显示 10-K 自己的名字。"""
+    from ir_agent import provenance
+    from ir_agent.stance import _doc_cite
+    r = provenance.resolve("「全年收入增长」〔10-K〕", None, annual="全年收入增长 12%",
+                           as_of=date(2026, 6, 30), annual_tag="10-K")
+    assert _doc_cite(r.docs[0]) == "10-K原文"
+    r = provenance.resolve("「全年收入增长」〔年报〕", None, annual="全年收入增长 12%",
+                           as_of=date(2026, 6, 30))
+    assert _doc_cite(r.docs[0]) == "年报原文"
