@@ -223,7 +223,9 @@ def test_格力实跑原句_旧写法仍判不存在但提示编号():
     r = P.resolve(s, _corpus(G, H), annual="", as_of=AS_OF)
     assert r.docs == [] and len(r.problems) == 1
     p = r.problems[0]
-    assert p.startswith("出处不存在：年报·核心竞争力分析——出处须写资料编号（如〔D:0e344a〕）")
+    assert p.startswith("出处不存在：年报·核心竞争力分析——出处须写资料编号（如〔D:")
+    ex = p.split("（如", 1)[1].split("）", 1)[0]
+    assert ex in {f"〔{k}〕" for k in _corpus(G, H).ref_ids()}      # 示例是本库真实编号
     # 有章节表时给出可照抄的章节编号
     r = P.resolve(s, _corpus(G, H), annual="", as_of=AS_OF, sections=SECS)
     assert r.problems[0].startswith("出处不存在：") and "出处须写资料编号" in r.problems[0]
@@ -255,3 +257,63 @@ def test_render_ids():
                  "创新年报·核心竞争力分析（原文第 11 页）；〔D:ffffff〕；年报")
     assert P.render_ids("〔10-K·核心竞争力分析〕", _corpus(G), sections_pages={"核心竞争力分析": 0},
                         annual_tag="10-K") == "10-K·核心竞争力分析"
+
+
+
+# ── Fix round 1 ─────────────────────────────────────────────
+
+def test_须写编号的示例取本库真实编号():
+    """I1：示例不能是写死的 0e344a —— 本库没有那篇时撰写者照抄会再判不存在。"""
+    r = P.resolve("「公司坚持自主创新」——年报·核心竞争力分析", _corpus(H), as_of=AS_OF)
+    assert "（如〔D:7b21c9〕）" in r.problems[0] and "0e344a" not in r.problems[0]
+    # 最接近优先作示例
+    r = P.resolve("「随便」——电器杂志《空调行业竞争格局分析》", _corpus(H, G), as_of=AS_OF)
+    assert "（如〔D:0e344a〕），最接近：〔D:0e344a〕" in r.problems[0]
+    # 只有章节表：示例取章节编号
+    r = P.resolve("「随便」——《不存在》", C(A), as_of=AS_OF, sections=SECS)
+    assert "（如〔年报·核心竞争力分析〕）" in r.problems[0]
+
+
+def test_括号里的中文与普通缩写不当编号():
+    """I2：D 编号本体只认 ASCII、D 必须大写、URL 里的 (D:x) 不算。"""
+    for t in ("「毛利率提升（D：同比口径）」", "「营收增长（d:不含汇兑影响）」",
+              "「情景 D：悲观（D:下行情景）」", "「〔D：管理层口径〕」", "「【D:附注】」",
+              "营收增长（d:0e344a）"):
+        assert not P.ID_RE.search(t), t
+        r = P.resolve(t, _corpus(G, H), as_of=AS_OF)
+        assert r.problems == [], t
+    # URL 里的 (D:x) 不是编号（该 URL 本身对不上语料库，由旧写法照报，与编号无关）
+    t = "详见 https://x.com/a(D:x) 的说明"
+    assert not P.ID_RE.search(t)
+    assert not any(q.startswith("出处不存在：(D:x)") for q in P.resolve(t, _corpus(G, H), as_of=AS_OF).problems)
+    # ASCII 本体仍是编号：Segment [D:Other] 照编号核，不存在即报（不给不相干的最接近）
+    r = P.resolve("Segment [D:Other] grew", _corpus(G, H), as_of=AS_OF)
+    assert r.problems == ["出处不存在：[D:Other]"]
+    # 美股非十六进制 doc_id 仍可用
+    T = _doc("defeatbeta_TSLA_2025Q1", "Q1 call", "deliveries rose")
+    E = _doc("sec8k_0001318605-25-000012", "8-K", "board approved")
+    c = _corpus(T, E)
+    r = P.resolve(f"「deliveries rose」〔{c.ref_of(T)}〕；「board approved」〔{c.ref_of(E)}〕", c, as_of=AS_OF)
+    assert r.docs == [T, E] and r.verbatim and r.problems == []
+
+
+def test_编号不存在_最接近取含引文的文档():
+    """I3：最接近优先给逐字含该引文的文档；没有引文时只在公共前缀 ≥3 时按相似给，否则不给。"""
+    r = P.resolve("「公司营业收入同比增长」〔D:ffffff〕", _corpus(G, H), as_of=AS_OF)
+    assert r.problems == ["出处不存在：〔D:ffffff〕（最接近：〔D:7b21c9〕）"]
+    r = P.resolve("营收增长〔D:ffffff〕", _corpus(G, H), as_of=AS_OF)
+    assert r.problems == ["出处不存在：〔D:ffffff〕"]
+    r = P.resolve("营收增长〔D:0e3ff0〕", _corpus(G, H), as_of=AS_OF)
+    assert r.problems == ["出处不存在：〔D:0e3ff0〕（最接近：〔D:0e344a〕）"]
+
+
+def test_编号在标题后或引文前_仍归该引文():
+    """I4：「…」——出版方《标题》〔D:…〕、据〔D:…〕，「…」 —— 编号归引文，只解析一次、逐字可核。"""
+    for s in ("「格力空调市占率保持行业第一」——电器杂志《空调行业竞争格局》〔D:0e344a〕",
+              "据〔D:0e344a〕，「格力空调市占率保持行业第一」",
+              "〔D:0e344a〕：「格力空调市占率保持行业第一」"):
+        r = P.resolve(s, _corpus(G, H), as_of=AS_OF)
+        assert r.docs == [G] and r.verbatim and r.problems == [], s
+    # 引文后自带编号时，前面的编号不抢它
+    r = P.resolve("〔D:7b21c9〕，「格力空调市占率保持行业第一」〔D:0e344a〕", _corpus(G, H), as_of=AS_OF)
+    assert r.docs == [H, G] and r.problems == [] and not r.verbatim

@@ -28,20 +28,29 @@ _ANNUAL = re.compile(r"(?:本期|公司)?(?:年报|10-?K)", re.I)
 
 # 资料编号。括号 〔〕【】[]()（） 与冒号 :： 宽松（Review Focus 1），编号本体精确；
 # 年报/10-K 章节只认 〔〕【】（章节名本身可带全角括号，如「所处行业情况（管理层自述）」）。
+# D 编号：D 必须大写、本体只认 ASCII（不要求十六进制：美股 doc_id 有 TSLA_2025Q1、
+# 0001318605-25-000012 这类）—— 否则「（D：同比口径）」「（d:不含汇兑影响）」都成了不存在的编号、
+# 判代码致命。[] () 两种写法前面不能紧挨 ASCII 字母数字或 /，免得把 URL 里的 (D:x) 当编号。
 _SEP = r"\s*[·・•‧]\s*"
 _ANN_TAG = r"年报|10-?[Kk]"
-_DID = r"[Dd]\s*[:：]\s*([^\s〔〕【】\[\]（）()，,、；;。]+)"
+_DID = r"D\s*[:：]\s*([0-9A-Za-z][0-9A-Za-z_.\-/+=]*)"
+_NOT_IN_WORD = r"(?<![0-9A-Za-z_/])"
 ID_RE = re.compile(
     rf"〔\s*(?:{_DID}|({_ANN_TAG})(?:{_SEP}([^〔〕\n]+?))?)\s*〕"
     rf"|【\s*(?:{_DID}|({_ANN_TAG})(?:{_SEP}([^【】\n]+?))?)\s*】"
-    rf"|\[\s*{_DID}\s*\]"
-    rf"|[(（]\s*{_DID}\s*[)）]")
+    rf"|{_NOT_IN_WORD}\[\s*{_DID}\s*\]"
+    rf"|{_NOT_IN_WORD}[(（]\s*{_DID}\s*[)）]")
 _RUN_GAP = re.compile(r"[\s、，,]*")                       # 一串编号之间允许的间隔
-_QUOTE_TAIL = re.compile(r"「([^「」]+)」(?:\s|——|—|--)*$")  # 编号紧跟的引文
+# 编号紧跟的引文：引文与编号之间只许空白，或「——出处文字」（旧写法后补了编号，如
+# 「…」——电器杂志《…》〔D:…〕：编号认领该引文，旧写法不再重复解析该标题）
+_QUOTE_TAIL = re.compile(r"「([^「」]+)」\s*(?:(?:——|—|--)[^「」。；;\n〔〕【】]*)?$")
+# 编号在引文之前（据〔D:…〕，「…」）：中间只许 据/见/，/：/空白
+_QUOTE_HEAD = re.compile(r"[\s据见，,：:]*「([^「」]+)」")
+_QUOTE_OWNED = re.compile(r"\s*(?:——|—|--|〔|【|\[|\(|（)")   # 引文后自带出处：前置编号不抢
 _PARA_TAIL = re.compile(r"转述[\s：:]*$")                   # 编号紧跟的「转述」
 _PREFIX_MIN = 5          # D: 编号少于 5 位不做前缀匹配（Review Focus 2）
 _SEC_PREFIX_MIN = 4      # 章节名少于 4 字不做前缀匹配
-_ID_EXAMPLE = "〔D:0e344a〕"
+_NEAR_LCP = 3            # 无引文可依时，与输入公共前缀不足 3 位的编号不作「最接近」
 
 
 def _id_parts(m: re.Match) -> tuple[str, str, str]:
@@ -93,11 +102,29 @@ class _Ids:
         hits = [k for k in t if k[2:].startswith(body) or body.startswith(k[2:])]
         return t[hits[0]] if len(hits) == 1 else None
 
-    def near_doc(self, body: str) -> str:
+    def near_doc(self, body: str, quote: str = "") -> str:
+        """编号查不到时的最接近：先给逐字含该引文的文档；否则只在与某编号公共前缀 ≥3 时按相似给
+        （照抄一个不相干的真实编号会通过代码核对、悄悄错引，不如不给）。"""
         from difflib import SequenceMatcher
+        find = getattr(self.corpus, "find", None)
+        doc = find(quote) if (quote and find) else None
+        if doc is not None:
+            k = self.ref_of(doc)
+            if k:
+                return f"〔{k}〕"
         best = max(((_lcp(body, k[2:]), SequenceMatcher(None, body, k[2:]).ratio(), k)
                     for k in self.table), default=None)
-        return f"〔{best[2]}〕" if best else ""
+        return f"〔{best[2]}〕" if best and best[0] >= _NEAR_LCP else ""
+
+    def example(self, near: str = "") -> str:
+        """「出处须写资料编号（如…）」的示例：最接近 → 本库任一编号 → 任一章节编号 → 无。"""
+        if near:
+            return near
+        if self.table:
+            return f"〔{next(iter(self.table))}〕"
+        if self.sections:
+            return f"〔{self.tag}·{next(iter(self.sections))}〕"
+        return ""
 
     def section(self, name: str):
         """(章节表里的名称, 正文)；精确命中优先，否则唯一前缀（双向）。"""
@@ -111,8 +138,13 @@ class _Ids:
         hits = [k for nk, k in keys.items() if nk.startswith(n) or n.startswith(nk)]
         return (hits[0], self.sections[hits[0]]) if len(hits) == 1 else None
 
-    def near_section(self, name: str, floor: float = 0.0) -> str:
+    def near_section(self, name: str, floor: float = 0.0, quote: str = "") -> str:
         from difflib import SequenceMatcher
+        q = norm(quote)
+        if q:
+            k = next((k for k, v in self.sections.items() if q in norm(v or "")), "")
+            if k:
+                return f"〔{self.tag}·{k}〕"
         n = _sec_norm(name)
         best = max(((SequenceMatcher(None, n, _sec_norm(k)).ratio(), k) for k in self.sections),
                    default=(0.0, ""))
@@ -151,7 +183,8 @@ def _missing(written: str, ids, near: str = "") -> str:
     if ids is None:
         return f"出处不存在：{written}" + (f"（最接近：{near}）" if near else "")
     nid = ids.near_for_legacy(written, near)
-    return (f"出处不存在：{written}——出处须写资料编号（如{_ID_EXAMPLE}）"
+    ex = ids.example(nid)
+    return (f"出处不存在：{written}——出处须写资料编号" + (f"（如{ex}）" if ex else "")
             + (f"，最接近：{nid}" if nid else ""))
 
 
@@ -277,14 +310,14 @@ def _legacy(sentence: str, corpus, annual: str, as_of: date, out: Resolved, ids)
     return flags
 
 
-def _resolve_id(m: re.Match, ids: _Ids, as_of: date):
-    """一个编号 → (文档或 None, 问题或 None)。"""
+def _resolve_id(m: re.Match, ids: _Ids, as_of: date, quote: str = ""):
+    """一个编号 → (文档或 None, 问题或 None)。`quote` 是该编号认领的引文（找最接近用）。"""
     kind, key, _tag = _id_parts(m)
     raw = m.group(0).strip()
     if kind == "D":
         doc = ids.doc(key)
         if doc is None:
-            near = ids.near_doc(key)
+            near = ids.near_doc(key, quote)
             return None, f"出处不存在：{raw}" + (f"（最接近：{near}）" if near else "")
         pub = getattr(doc, "published", None)
         if pub is not None and pub > as_of:
@@ -295,7 +328,7 @@ def _resolve_id(m: re.Match, ids: _Ids, as_of: date):
         return _annual_doc("", ids.annual, ids.tag), None
     hit = ids.section(key)
     if hit is None:
-        near = ids.near_section(key)
+        near = ids.near_section(key, floor=_qr._NEAR - 1e-9, quote=quote)
         return None, f"出处不存在：{raw}" + (f"（最接近：{near}）" if near else "")
     return _annual_doc(hit[0], hit[1], ids.tag), None
 
@@ -312,19 +345,27 @@ def _by_ids(s: str, ids: _Ids, as_of: date, out: Resolved, flags: list[bool]) ->
     cuts = []
     for run in runs:
         start, end = run[0].start(), run[-1].end()
-        got = [_resolve_id(m, ids, as_of) for m in run]
+        q, span = _QUOTE_TAIL.search(s, 0, start), None
+        if q:
+            span = (q.start(), end)
+        else:
+            q = _QUOTE_HEAD.match(s, end)
+            if q and not _QUOTE_OWNED.match(s, q.end()):
+                span = (start, q.end())
+            else:
+                q = None
+        got = [_resolve_id(m, ids, as_of, q.group(1) if q else "") for m in run]
         for doc, prob in got:
             if doc is not None:
                 out.docs.append(doc)
             if prob:
                 out.problems.append(prob)
-        q = _QUOTE_TAIL.search(s, 0, start)
         if q:
             quote = norm(q.group(1))
             flags.append(bool(quote) and any(
                 doc is not None and prob is None and quote in norm(getattr(doc, "text", "") or "")
                 for doc, prob in got))
-            cuts.append((q.start(), end))
+            cuts.append(span)
         else:
             p = _PARA_TAIL.search(s, 0, start)
             cuts.append((p.start() if p else start, end))
