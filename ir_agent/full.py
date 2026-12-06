@@ -2647,10 +2647,11 @@ def _year_frame(code: str, r, as_of: date) -> str:
     return assume.year_frame_note(_year_cal(code, r, as_of), us=is_us(code))
 
 
-def _methodology_rounds_md(rounds: list) -> str:
-    """`drivers_rounds.md`：统一审核循环的各轮记录（`LoopRound`，也认旧的 `Round`）。"""
+def _methodology_rounds_md(rounds: list, escalation: dict | None = None) -> str:
+    """`drivers_rounds.md`：统一审核循环的各轮记录（`LoopRound`，也认旧的 `Round`）；
+    有升级时末尾附升级一节。"""
     from ir_agent import assume_review as AR
-    return AR.rounds_markdown(rounds, title="方法论预研", author="提出者")
+    return AR.rounds_markdown(rounds, title="方法论预研", author="提出者", escalation=escalation)
 
 
 def _research_methodology(code: str, r, out: Path, client, *, judge,
@@ -2737,7 +2738,8 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
     except ClaudeCliError as e:
         raise MethodologyStop(_methodology_api_failed(e)[1]) from e
     from ir_agent import escalation, review_loop
-    (out / DRIVERS_ROUNDS_MD).write_text(_methodology_rounds_md(rounds), encoding="utf-8")
+    (out / DRIVERS_ROUNDS_MD).write_text(
+        _methodology_rounds_md(rounds, escalation=m.loop.escalation), encoding="utf-8")
     (out / "drivers_loop.json").write_text(review_loop.dump(m.loop), encoding="utf-8")
     if disputes:
         # spec 5.5：方法论分解式有争议 → 当场停下，附争议记录路径。
@@ -4002,7 +4004,9 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
     (out / ASSUMPTIONS_REVIEW_JSON).write_text(
         assume_review.dump_review(a.judge_review, passed=True), encoding="utf-8")
     (out / ASSUMPTIONS_ROUNDS_MD).write_text(
-        assume_review.rounds_markdown(a.judge_rounds), encoding="utf-8")
+        assume_review.rounds_markdown(
+            a.judge_rounds, escalation=getattr(getattr(a, "loop", None), "escalation", None)),
+        encoding="utf-8")
     if getattr(a, "loop", None) is not None:
         from ir_agent import review_loop
         (out / ASSUMPTIONS_LOOP_JSON).write_text(review_loop.dump(a.loop), encoding="utf-8")
@@ -4025,7 +4029,9 @@ def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str) -> str:
     from ir_agent import assume, assume_review, escalation, review_loop
 
     (out / ASSUMPTIONS_ROUNDS_MD).write_text(
-        assume_review.rounds_markdown(e.rounds), encoding="utf-8")
+        assume_review.rounds_markdown(
+            e.rounds, escalation=getattr(getattr(e, "loop", None), "escalation", None)),
+        encoding="utf-8")
     arts["判断项审核各轮记录"] = str(out / ASSUMPTIONS_ROUNDS_MD)
     if e.rounds:
         # 循环的轮次（LoopRound）第 2、3 轮的 raw 是补丁，稿子在 draft；旧的 Round 只有 raw

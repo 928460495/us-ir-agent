@@ -3882,8 +3882,15 @@ def _e2e(monkeypatch, full, tmp_path):
         只把两次模型调用换掉 —— 提出者给固定分解式，审核者全判通过。"""
         calls["research"] += 1
         calls["research.stance_note"] = k.get("prompt", "")
-        calls["judge"] = Judge(*calls.get("judge_script", ({},)))
-        return real_review(lambda p: _E2E_DSL, calls["judge"], **k)
+        calls["judge"] = Judge(*calls.get("judge_script", ({},)),
+                               sentences=calls.get("judge_sentences", {}))
+
+        def proposer(p):
+            # 统一审核循环：第 2、3 轮提出者只按点名的句号出补丁（spec 5.3）
+            if "当前稿（已编句号）" in p:
+                return "改 S1: " + _E2E_DSL.splitlines()[0]
+            return _E2E_DSL
+        return real_review(proposer, calls["judge"], **k)
 
     def propose(code, r, body, md, as_of, out, client, arts, **k):
         calls["balances"] = k.get("balances")
@@ -4339,6 +4346,7 @@ def test_审核到上限仍不过就停在预研_不往下走(tmp_path, monkeypa
 
     calls = _e2e(monkeypatch, full, tmp_path)
     calls["judge_script"] = ({"模式": "致命"},)
+    calls["judge_sentences"] = {"模式": (1,)}
     d = date(2026, 10, 12)
     full.run_analyse("600183", _PhaseR(), d, tmp_path)
     o = full.run_brief("600183", _PhaseR(), d, tmp_path, "甲")
@@ -4346,14 +4354,16 @@ def test_审核到上限仍不过就停在预研_不往下走(tmp_path, monkeypa
     assert not (tmp_path / "drivers.md").exists()
     assert not (tmp_path / "stance_b.json").exists(), "停下后不该跑辩论②"
     assert not (tmp_path / full.BRIEF).exists(), "停下后不该写简报"
-    assert (tmp_path / full.DRIVERS_ROUNDS_MD).exists()
-    from ir_agent import methodology_review as MR
-    assert any(x.startswith(f"方法论审核 {MR.MAX_ROUNDS} 轮未通过")
-               for x in o.skipped)
-    assert "  ⚠ 方法论审核" in o.summary()
+    assert (tmp_path / full.DRIVERS_ROUNDS_MD).read_text(encoding="utf-8").count("## 第 ") == 3
+    # spec 5.6a：三轮后升级，仍未解决 → 当场停在预研，带争议记录
+    assert (tmp_path / "争议记录_驱动因子分解.md").exists()
+    assert (tmp_path / "drivers_disputed.md").exists()
+    assert any(x.startswith("方法论分解式经三轮审核与升级仍有") and "争议记录_驱动因子分解.md" in x
+               for x in o.skipped), o.skipped
+    assert "  ⚠ 方法论分解式经三轮审核" in o.summary(), o.summary()
     acts = "\n".join(next_actions(o.stage, "600183", out_dir=str(tmp_path),
                                   year=2025, phase=o.phase))
-    assert "drivers_failed_raw.md" in acts and "签名即为确认" in acts
+    assert "drivers_disputed.md" in acts and "签名即为确认" in acts
 
 
 def test_第一轮驳回第二轮通过_一路到简报(tmp_path, monkeypatch):
@@ -4361,6 +4371,7 @@ def test_第一轮驳回第二轮通过_一路到简报(tmp_path, monkeypatch):
 
     calls = _e2e(monkeypatch, full, tmp_path)
     calls["judge_script"] = ({"模式": "致命"}, {"因子": "待采集"})
+    calls["judge_sentences"] = {"模式": (1,)}
     d = date(2026, 10, 12)
     full.run_analyse("600183", _PhaseR(), d, tmp_path)
     o = full.run_brief("600183", _PhaseR(), d, tmp_path, "甲")

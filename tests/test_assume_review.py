@@ -65,7 +65,8 @@ def _row(i: int, **kw) -> str:
 def _run(filler, judge, **kw):
     return AR.fill_and_review(filler, judge, judg=kw.pop("judg", JUDG), labels=LABELS,
                               context="上下文",
-                              ledger=_ledger(), body=BODY, as_of=AS_OF, code="600183",
+                              ledger=kw.pop("ledger", None) or _ledger(), body=BODY,
+                              as_of=AS_OF, code="600183",
                               decomps=kw.pop("decomps", MODEL),
                               base_margin=D("0.2647"), **kw)
 
@@ -255,6 +256,144 @@ class TestCodeIssues:
         assert any("算式" in v.why for v in rounds[0].code)
 
 
+class TestCodeIssuesSources:
+    """代码自己给了填写者的数字，不能再判它们「找不到」（复审 1）。"""
+
+    def _with_reason(self, reason: str, idx: int = 0) -> str:
+        rows = _draft().splitlines()
+        cells = rows[idx].split(" | ")
+        cells[5] = reason
+        rows[idx] = " | ".join(cells)
+        return "\n".join(rows)
+
+    def test_本行三档取值里的数字写进理由不算找不到(self):
+        d = self._with_reason("中性取 20%，高于历史", 0)       # 本行三档 10% | 20% | 30%
+        _, _, rounds = _run(_Filler(d), Judge())
+        assert rounds[0].code == []
+
+    def test_别的行的取值写进理由仍要核(self):
+        d = self._with_reason("中性取 27%，高于历史", 0)
+        _, _, rounds = _run(_Filler(d, "改 S1: " + _row(1)), Judge())
+        assert [v.subject for v in rounds[0].code] == ["S1 数字核对"]
+
+    def test_锚定说明里的锚定数字出自首年锚定提示(self):
+        d = _draft() + "\n锚定说明: 首年合成偏离锚定值，锚定营收增速 50.05%、毛利率 31.27%"
+        _, _, rounds = _run(_Filler(d), Judge(), anchor=ANCHOR)
+        assert rounds[0].code == []
+
+    def test_年份口径里的数字放行(self):
+        d = self._with_reason("基期营收 37.5 亿，行业参照", 0)
+        _, _, rounds = _run(_Filler(d), Judge(), year_frame="基期营收 37.5 亿元")
+        assert rounds[0].code == []
+
+    def test_换算后的平衡点写成算式_操作数是给出的平衡点原值(self):
+        bal = [Balance("提价传导", D("0.02"), D("0.035"), D("0.05"), "辩论②")]
+        d = self._with_reason("平衡点 3.5（算式：0.035 × 100）对齐中性档", 2)
+        _, _, rounds = _run(_Filler(d), Judge(), balances=bal)
+        assert rounds[0].code == []
+        d = self._with_reason("平衡点 3.5（算式：0.036 × 100）对齐中性档", 2)
+        _, _, rounds = _run(_Filler(d, "改 S3: " + _row(3)), Judge(), balances=bal)
+        assert any("0.036" in v.why for v in rounds[0].code)
+
+    def test_提示词让填写者把换算写成算式(self):
+        txt = assume.build_prompt({"g_stats": (), "gm_stats": ()}, ["2026E"], "")
+        para = txt.split("**平衡点由辩论② 给出")[1].split("**硬性要求**")[0]
+        assert "算式" in para
+
+
+class TestProvenanceFatal:
+    """出处不存在、出处晚于研究时点是代码致命（spec 5.3、5.7）。"""
+
+    def _with_basis(self, basis: str) -> str:
+        rows = _draft().splitlines()
+        cells = rows[0].split(" | ")
+        cells[5] = basis
+        rows[0] = " | ".join(cells)
+        return "\n".join(rows)
+
+    def test_账本里没有的占位符_代码致命(self):
+        d = self._with_basis("行业需求向上 [[nosuch@2025FY]]")
+        _, _, rounds = _run(_Filler(d, "改 S1: " + _row(1)), Judge())
+        v = next(v for v in rounds[0].code if v.subject == "S1 出处")
+        assert (v.kind, v.level, v.origin, v.sentences) == ("代码", "致命", "code", (1,))
+        assert "nosuch" in v.why
+
+    def test_晚于研究时点的出处_代码致命(self):
+        led = _ledger()
+        led.put(Fact(key="capex", value=D("1"), unit="x", period="2025FY",
+                     as_of=date(2026, 12, 1), source_id="t", method=Method.REPORTED))
+        d = self._with_basis("行业需求向上 [[capex@2025FY]]")
+        _, _, rounds = _run(_Filler(d, "改 S1: " + _row(1)), Judge(), ledger=led)
+        assert any(v.subject == "S1 出处" for v in rounds[0].code)
+
+    def test_存在出处的转述不是致命(self):
+        d = self._with_basis("「行业需求向上，份额扩张」")        # 简报里是另一种说法：转述
+        _, res, rounds = _run(_Filler(d), Judge())
+        assert res.rounds == 1 and rounds[0].code == []
+
+    def test_存在的占位符不是致命(self):
+        d = self._with_basis("行业需求向上 [[revenue@2025FY]]")
+        _, _, rounds = _run(_Filler(d), Judge())
+        assert rounds[0].code == []
+
+    def test_提示词与审核规则没有说谎(self):
+        assert "代码会直接拦下" in "".join(assume._BASIS_RULES)       # 现在确实拦
+        assert "出处不存在" in AR.RULES
+
+    def test_第一类依据写法按spec_可以引用那一段而不是逐字引用(self):
+        txt = "".join(assume._BASIS_RULES)
+        assert "可以引用那一段（能逐字就逐字）" in txt
+        assert "你可以**逐字**引用那一段" not in txt and "按正文引用处理" not in txt
+
+
+class TestEscalationDisclosure:
+    """升级后判过的稿子，门③ 的签字人要看到审核者改过什么（复审 3）。"""
+
+    @staticmethod
+    def _judge():
+        from ir_agent import review_prompts as RP
+
+        class J(Judge):
+            def __call__(self, prompt):
+                if prompt.startswith(RP.SECOND_REVIEW[:10]):
+                    self.prompts.append(prompt)
+                    return "[后果] 营收路径：原判定 成立　修改稿 已解决　亲改后已写清隐含份额"
+                if prompt.startswith(RP.SELF_EDIT[:10]):
+                    self.prompts.append(prompt)
+                    return "[后果] 营收路径\n改 S1: " + _row(1).replace("平衡点", "平衡点（审核者亲改）")
+                return super().__call__(prompt)
+        return J({("后果", "营收路径"): "致命"}, sentences={("后果", "营收路径"): (1,)})
+
+    def _go(self):
+        return _run(_Filler(_draft(), "改 S1: " + _row(1)), self._judge())
+
+    def test_升级解决后返回的审核结果带升级记录_致命已改判(self):
+        a, res, rounds = self._go()
+        assert a.loop.escalated and not a.loop.disputes
+        assert res.fatal() == [] and res.escalation, "不再带着第 3 轮的致命项冒充通过"
+        item = res.escalation["[后果] 营收路径"]
+        assert "已解决" in item["final"]
+        assert any("升级后已解决" in v.why for v in res.verdicts if v.kind == "后果")
+
+    def test_清单与各轮记录都有升级一节(self):
+        a, res, rounds = self._go()
+        a.code, a.labels = "600183", LABELS
+        a.base_margin = D("0.2647")
+        md = a.describe()
+        assert "审核者亲改" in md and "[后果] 营收路径" in md and "已解决" in md
+        rmd = AR.rounds_markdown(rounds, escalation=res.escalation)
+        assert "## 升级" in rmd and "[后果] 营收路径" in rmd
+
+    def test_审核记录json写明升级状态(self):
+        import json
+        a, res, _ = self._go()
+        d = json.loads(AR.dump_review(res, passed=True))
+        assert d["escalated"] is True and "[后果] 营收路径" in d["escalation"]
+        assert all(v["level"] != "致命" for v in d["verdicts"])
+        back = AR.ReviewResult.from_json(d)
+        assert back.escalation == res.escalation
+
+
 class TestFingerprint:
     def test_改数会变_改理由不变_落盘读回不变(self):
         a = assume.parse(_draft(), 2, decomps=MODEL)
@@ -352,8 +491,8 @@ class TestShengyiReplay:
             "假设: 行业 | 第1年 | 10% | 20% | 30% | 平衡点 | 无数据（估计），参照行业",
             "假设: 行业 | 第1年 | 10% | 20% | 30% | 中性档采纳辩论平衡点20% | 无数据（估计），参照行业")
         j = Judge()
-        # 理由里的 20% 是辩论② 的平衡点：事实目录里有，数字核对放行
-        a, _, _ = _run(_Filler(seven), j, catalog="辩论② 平衡点 20%")
+        # 理由里的 20% 是本行自己的中性档取值，数字核对不拦
+        a, _, _ = _run(_Filler(seven), j)
         assert "缺少可核验的依据" not in j.prompts[0]
 
 

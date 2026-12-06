@@ -20,8 +20,8 @@ class _R:
 class _Client:
     """撰写者与审核者共用一个客户端（`_propose_assumptions` 就是这样传的）：按提示词分流。"""
 
-    def __init__(self, judge):
-        self.judge, self.writer_prompts = judge, []
+    def __init__(self, judge, rows=ROWS):
+        self.judge, self.rows, self.writer_prompts = judge, rows, []
 
     def __call__(self, prompt):
         if "必须逐条作答的条目" in prompt:
@@ -30,8 +30,8 @@ class _Client:
             return ""
         self.writer_prompts.append(prompt)
         if "当前稿（已编句号）" in prompt:
-            return "改 S1: " + ROWS.splitlines()[0]
-        return ROWS
+            return "改 S1: " + self.rows.splitlines()[0]
+        return self.rows
 
 
 def _setup(monkeypatch):
@@ -120,3 +120,107 @@ def test_通过时照旧落盘_另写assumptions_loop_json(tmp_path, monkeypatch
     loop = json.loads((tmp_path / "assumptions_loop.json").read_text(encoding="utf-8"))
     assert loop["escalated"] is False and len(loop["rounds"]) == 1
     assert not list(tmp_path.glob("争议记录_*.md"))
+
+
+# ── 复审：升级解决后的披露；争议稿续跑到第二阶段 ─────────────────────────────
+
+YEARS5 = [f"{y}E" for y in range(2026, 2031)]
+
+
+def _full_rows() -> str:
+    """因子分解之外，A 股第④步还要费用率三项 × 5 年 + 稳态五项（`_require_opex`）。"""
+    rows = []
+    for y in range(1, 6):
+        rows += [f"假设: 营收增速 | 第{y}年 | -2% | 3% | 8% | 无数据（估计），参照行业",
+                 f"假设: 毛利率 | 第{y}年 | 14% | 15% | 16% | 无数据（估计），参照同业"]
+        rows += [f"假设: {it} | 第{y}年 | 9% | 8% | 7% | 无数据（估计），参照同业"
+                 for it in ("销售费用率", "管理费用率", "研发费用率")]
+    rows += ["假设: 稳态毛利率 | 稳态 | 14% | 15% | 16% | 无数据（估计），参照同业"]
+    rows += [f"假设: 稳态{it} | 稳态 | 9% | 8% | 7% | 无数据（估计），参照同业"
+             for it in ("销售费用率", "管理费用率", "研发费用率")]
+    rows += ["假设: 终值ROIC溢价 | 稳态 | 1% | 3% | 5% | 无数据（估计），参照同业"]
+    return "\n".join(rows)
+
+
+class _EscClient:
+    """撰写者 + 审核者共用一个客户端；升级时审核者亲改、第二审核者都真的解决。"""
+
+    def __init__(self, rows: str, judge):
+        self.rows, self.judge, self.writer_prompts = rows, judge, []
+
+    def __call__(self, prompt):
+        if prompt.startswith("你是第二审核者"):
+            return "[后果] 营收路径：原判定 成立　修改稿 已解决　亲改后补足了依据"
+        if prompt.startswith("下列你判为致命的条目"):
+            return "[后果] 营收路径\n改 S1: " + self.rows.splitlines()[0].replace("参照行业", "参照行业（审核者亲改）")
+        if "必须逐条作答的条目" in prompt:
+            return self.judge(prompt)
+        self.writer_prompts.append(prompt)
+        if "当前稿（已编句号）" in prompt:
+            return "改 S1: " + self.rows.splitlines()[0]
+        return self.rows
+
+
+def _setup5(monkeypatch):
+    from ir_agent import dcf
+    monkeypatch.setattr(
+        dcf, "calibrate_only",
+        lambda code, as_of, ledger: {"judg": {"g_stats": (), "gm_stats": ()},
+                                     "periods": {"proj": YEARS5}})
+
+
+def test_升级解决后门三清单与审核记录披露审核者改过什么(tmp_path, monkeypatch):
+    from ir_agent import full
+    _setup5(monkeypatch)
+    judge = Judge({("后果", "营收路径"): "致命"}, sentences={("后果", "营收路径"): (1,)})
+    msg, arts = _propose(tmp_path, _EscClient(_full_rows(), judge))
+    assert full.ASSUMPTIONS_ART in arts, msg
+    md = (tmp_path / full.ASSUMPTIONS_MD).read_text(encoding="utf-8")
+    assert "审核者亲改" in md and "[后果] 营收路径" in md and "已解决" in md
+    rounds = (tmp_path / full.ASSUMPTIONS_ROUNDS_MD).read_text(encoding="utf-8")
+    assert "## 升级" in rounds and "[后果] 营收路径" in rounds
+    rev = json.loads((tmp_path / full.ASSUMPTIONS_REVIEW_JSON).read_text(encoding="utf-8"))
+    assert rev["escalated"] is True and "[后果] 营收路径" in rev["escalation"]
+    assert all(v["level"] != "致命" for v in rev["verdicts"])
+    assert (tmp_path / full.ASSUMPTIONS_JSON).exists()
+
+
+def test_争议稿按消息存成assumptions_json_走第二阶段_不送审不调模型(tmp_path, monkeypatch):
+    """复审：续跑路径真的跑到 `run_valuation`——人存的 assumptions.json 没有审核记录，
+    第二阶段读回、只查算不算得下去，签名即确认：不再送审、不调模型。"""
+    import shutil
+
+    from ir_agent import assume_review, dcf, full
+    _setup5(monkeypatch)
+    judge = Judge({("后果", "营收路径"): "致命"}, sentences={("后果", "营收路径"): (1,)})
+    msg, _ = _propose(tmp_path, _Client(judge, _full_rows()))
+    assert (tmp_path / "争议记录_DCF判断项.md").exists(), msg
+    shutil.copy(tmp_path / full.ASSUMPTIONS_FAILED_JSON, tmp_path / full.ASSUMPTIONS_JSON)
+    assert not (tmp_path / full.ASSUMPTIONS_REVIEW_JSON).exists()
+    (tmp_path / full.BRIEF).write_text("## 一、结论\n正文。", encoding="utf-8")
+
+    def boom(*a, **k):
+        raise AssertionError("第二阶段不该调模型 / 送审")
+    monkeypatch.setattr(full, "make_client", boom)
+    monkeypatch.setattr(assume_review, "fill_and_review", boom)
+    monkeypatch.setattr(assume_review, "review", boom)
+    monkeypatch.setattr(full, "_analyse_facts", lambda *a, **k: ({}, {}, []))
+    monkeypatch.setattr(full, "_restore_openweb", lambda *a, **k: [])
+    monkeypatch.setattr(full, "_restore_announce", lambda *a, **k: [])
+    monkeypatch.setattr(full, "_refresh_external_md", lambda *a, **k: None)
+    monkeypatch.setattr(full, "_safe_dashboard", lambda *a, **k: None)
+    monkeypatch.setattr(full, "_readable_views", lambda *a, **k: {})
+    monkeypatch.setattr(full, "_media_tier_note", lambda *a, **k: [])
+
+    def no_dcf(*a, **k):
+        raise dcf.DcfUnavailable("测试里不建模")
+    monkeypatch.setattr(dcf, "run", no_dcf)
+
+    class R(_R):
+        corpus = None
+        store = None
+        as_of = date(2026, 9, 7)
+    o = full.run_valuation("600584", R(), date(2026, 9, 7), tmp_path, "甲")
+    assert o.phase == "value"
+    assert any("估值（测试里不建模）" in x for x in o.skipped), o.skipped
+    assert not any("未经审核" in x or "送审" in x for x in o.skipped)
