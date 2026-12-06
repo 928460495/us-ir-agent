@@ -22,10 +22,11 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from ir_agent import review_prompts, round_digest
+from ir_agent import macro_track, review_prompts, round_digest
 from ir_agent.citation import REF_RE
 from ir_agent.labels import fact_label
 from ir_agent.readable import _lookup
+from ir_agent.stance import StanceResult
 
 MATERIALS_BUDGET = 160_000          # 字符；概要化之后三层合计预计远低于此
 HEAD = ("**前序阶段材料**（门审核过的各阶段结论与讨论过程；正文转述须与第一层的意思一致。"
@@ -75,7 +76,7 @@ MANIFEST: tuple[ManifestRow, ...] = (
                 "知道这条为什么交给人裁决", "**不能**。以裁决结果为准", _BOTH),
     ManifestRow(TIER3, "阶段① 各段（宏观、商业周期、行业、分部、可比、外部资料）、公司公告摘要",
                 "代码算出或采集的数据与口径说明",
-                "查数据口径、样本量、覆盖率；外部资料（一致预期）仅作对照，不得反推本报告假设",
+                "查数据口径、样本量、覆盖率；外部资料（一致预期）仅作对照，不得反推本报告假设；说明差异从何而来",
                 "数字只能用占位符；口径说明可以转述", _BOTH),
     ManifestRow(TIER3, "factors.json、review.md", "因子采集结果（渲染成文字）、门② 待核清单",
                 "查某个因子有没有数据、哪些还待核", "数字须按 U1–U4 有出处", _BOTH),
@@ -92,10 +93,14 @@ RULES_TEXT = """\
 # 带「待人工裁决」标记的句子不得作依据：紧跟规则给，各方只拿到这一份（write_body 里不再另拼）
 _RULES_BLOCK = RULES_TEXT + "\n\n" + review_prompts.DISPUTE_NOTE.rstrip()
 
-PR_ORDER = ("宏观", "商业周期", "行业", "分部", "可比", "外部资料", "公司公告")
+PR_ORDER = ("宏观", "商业周期", "行业", "分部", "可比", "外部资料")
 # `pr` 里这几段是第一层定稿的摘要：对应文件在就不重复收；因子数据与 factors.json 重复，不收
 _PR_DUP = {"宏观定性": "macro_view.md", "战略": "strategy.md", "产业链": "value_chain.md"}
 _PR_SKIP = {"因子数据"}
+# 本阶段（简报）产生的争议记录：简报阶段也标「尚未经人审」
+_FRESH_RECORDS = {"因子联网结论", "驱动因子分解"}
+# 描述正在写的研报本身，与 report_loop.json 同理不收（上一轮的旧记录要到回写开始才删）
+_SELF_RECORDS = {"争议记录_研报正文.md"}
 # 简报阶段才新产生的模块
 _FRESH = {"drivers", "factor_conclusions"}
 
@@ -139,6 +144,12 @@ def _pr(out: Path) -> dict:
     d = _json(out / "state.json")
     pr = d.get("pr") if isinstance(d, dict) else None
     return pr if isinstance(pr, dict) else {}
+
+
+def _md_of(out: Path) -> dict:
+    d = _json(out / "state.json")
+    md = d.get("md") if isinstance(d, dict) else None
+    return md if isinstance(md, dict) else {}
 
 
 def _render_factors(raw, claims_only: bool) -> str:
@@ -214,7 +225,7 @@ def _collect(out: Path, stage: str, flags: _Flags) -> list[_Item]:
     md_item(_row("brief.md"), "brief.md")
     md_item(_row("assumptions.md"), "assumptions.md")
 
-    records = sorted(out.glob("争议记录_*.md"))
+    records = sorted(p for p in out.glob("争议记录_*.md") if p.name not in _SELF_RECORDS)
     r_rule, r_disp = _row("争议记录的人工裁决"), _row("争议记录的讨论部分")
     if not records:
         items += [_Item(r_rule, "争议记录_*.md（人工裁决）", None),
@@ -223,8 +234,10 @@ def _collect(out: Path, stage: str, flags: _Flags) -> list[_Item]:
         text = _read(p) or ""
         picked = [m.group(1) for ln in _section_lines(text, "## 请选择")
                   for m in [round_digest._RE_CHECKED.match(ln.strip())] if m]
-        items.append(_Item(r_rule, f"{p.name}（人工裁决）", f"人工裁决：{'、'.join(picked) if picked else '未裁决'}"))
-        items.append(_Item(r_disp, f"{p.name}（讨论部分）", round_digest.dispute_digest(text)))
+        fresh = brief and p.stem.removeprefix("争议记录_") in _FRESH_RECORDS
+        items.append(_Item(r_rule, f"{p.name}（人工裁决）",
+                           f"人工裁决：{'、'.join(picked) if picked else '未裁决'}", fresh))
+        items.append(_Item(r_disp, f"{p.name}（讨论部分）", round_digest.dispute_digest(text), fresh))
 
     # ── 第二层：逐轮概要，来自结构化记录 *_loop.json（旧目录没有就不收，说明表标未生成）──
     r_loop = _row("各模块 *_rounds.md")
@@ -250,10 +263,11 @@ def _collect(out: Path, stage: str, flags: _Flags) -> list[_Item]:
         body = None
         if p.exists():
             try:
-                from ir_agent.stance import StanceResult
-                body = round_digest.stance_digest(StanceResult.from_json(json.loads(p.read_text(encoding="utf-8"))))
-            except Exception:                                   # noqa: BLE001
+                stance = StanceResult.from_json(json.loads(p.read_text(encoding="utf-8")))
+            except (OSError, ValueError, KeyError, TypeError):
                 body = f"（{p.name} 读不回）"
+            else:
+                body = round_digest.stance_digest(stance)
         items.append(_Item(r_st, p.name, body, brief))
 
     # ── 第三层 ──
@@ -262,10 +276,22 @@ def _collect(out: Path, stage: str, flags: _Flags) -> list[_Item]:
     pr = _pr(out)
     keys = [k for k in PR_ORDER if pr.get(k)] + [k for k in pr if k not in PR_ORDER and pr.get(k)]
     for k in keys:
-        if k in _PR_SKIP or (k in _PR_DUP and (out / _PR_DUP[k]).exists()):
+        if k in _PR_SKIP:
             continue
         txt = str(pr[k])
+        if k in _PR_DUP and (out / _PR_DUP[k]).exists():
+            # 定稿文件在就不重复收摘要；但宏观定性里的「跟踪指标」说明（撰写者可引哪些资料）定稿里没有
+            cut = txt.find(macro_track.WRITER_HEAD)
+            if k != "宏观定性" or cut < 0:
+                continue
+            items.append(_Item(r_pr, "阶段①·宏观跟踪指标", txt[cut:]))
+            shown += 1
+            continue
         items.append(_Item(r_pr, f"阶段①·{k}", _caliber_only(txt) if flags.pr_caliber else txt))
+        shown += 1
+    ann = _md_of(out).get("公司公告")
+    if ann:
+        items.append(_Item(r_pr, "阶段①·公司公告", str(ann)))
         shown += 1
     if not shown:
         items.append(_Item(r_pr, "阶段① 各段", None))

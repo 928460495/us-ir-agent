@@ -81,8 +81,8 @@ def test_pack_failure_does_not_kill_report(monkeypatch, tmp_path):
     _call(tmp_path)
     assert seen["context"].startswith("**已完成的分析简报**\n\n简报原文")
     assert review_prompts.DISPUTE_NOTE.strip() in seen["context"]
-    assert seen["materials"] == ""
-    assert any("前序材料包未生成（OSError）" in n for n in seen["notes"])
+    assert review_prompts.DISPUTE_NOTE.strip() in seen["materials"], "退路上辩论三方同样拿到争议说明"
+    assert any("前序材料包未生成（OSError: 读不到）" in n for n in seen["notes"])
 
 
 def _cat():
@@ -177,7 +177,7 @@ def _brief_run(monkeypatch, tmp_path, code, *, us):
     (tmp_path / "争议记录_战略.md").write_text(
         "# 争议记录：战略\n\n## 请选择\n\n- [x] 采用撰写者稿\n", encoding="utf-8")
     monkeypatch.setattr(full, "_is_us_run", lambda r: us)
-    full.run_brief(code, _PhaseR(), date(2026, 10, 12), tmp_path, "xhl")
+    seen["outcome"] = full.run_brief(code, _PhaseR(), date(2026, 10, 12), tmp_path, "xhl")
     return seen
 
 
@@ -199,3 +199,34 @@ def test_run_brief_A股_提示词里是分层材料包(monkeypatch, tmp_path):
 
 def test_run_brief_美股_提示词里是分层材料包(monkeypatch, tmp_path):
     _check_brief_prompt(_brief_run(monkeypatch, tmp_path, "AAPL", us=True))
+
+
+def test_简报的降级说明与退路说明进skipped(monkeypatch, tmp_path):
+    monkeypatch.setattr(materials, "build_pack", lambda *a, **k: ("PACK", ["降级-X"]))
+    seen = _brief_run(monkeypatch, tmp_path, "600183", us=False)
+    assert seen["context"] == "PACK" and "降级-X" in "\n".join(seen["outcome"].skipped)
+
+
+def test_简报材料包失败_说明带异常原文且进skipped(monkeypatch, tmp_path):
+    def boom(*a, **k):
+        raise OSError("读不到")
+    monkeypatch.setattr(materials, "build_pack", boom)
+    seen = _brief_run(monkeypatch, tmp_path, "600183", us=False)
+    assert review_prompts.DISPUTE_NOTE.strip() in seen["context"]
+    assert any("前序材料包未生成（OSError: 读不到）" in x for x in seen["outcome"].skipped)
+
+
+def test_研报撰写失败时材料包说明仍被返回(monkeypatch, tmp_path):
+    from ir_agent.analyst import AnalystRefused
+    _wire(monkeypatch)
+
+    def boom_pack(*a, **k):
+        raise OSError("读不到")
+
+    def refuse(cat, client, **kw):
+        raise AnalystRefused("拒绝", raw="")
+    monkeypatch.setattr(materials, "build_pack", boom_pack)
+    monkeypatch.setattr(analyst, "write_body", refuse)
+    r = SimpleNamespace(ledger=FactLedger(), period="2026FY", as_of=AS_OF)
+    res = full._write_full_report("NVDA", r, "简报", None, SimpleNamespace(summary=lambda: "DCF"), out=tmp_path)
+    assert "前序材料包未生成（OSError: 读不到）" in res[4]

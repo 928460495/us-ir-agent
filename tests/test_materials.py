@@ -215,3 +215,82 @@ def test_正文里取不到的占位符被中和(tmp_path):
     _w(d, "drivers.md", "毛利 [[nope.key@2026FY]]")
     text, _ = materials.build_pack(d, _ledger(), AS_OF, stage="brief")
     assert "[[nope.key" not in text
+
+
+# ── 第 1 轮修复（I1–I8）──────────────────────────────────────────
+
+def _state(d, *, pr=None, md=None):
+    _w(d, "state.json", json.dumps({"pr": pr or {}, "md": md or {}}, ensure_ascii=False))
+
+
+def test_公司公告摘要进第三层_简报研报都有(tmp_path):
+    d = _run_dir(tmp_path, report=True)
+    _state(d, pr={"宏观": "宏观摘要"}, md={"公司公告": "公告摘要 ANNOUNCE-SUM"})
+    for stage in ("brief", "report"):
+        text, _ = materials.build_pack(d, _ledger(), AS_OF, stage=stage)
+        assert "ANNOUNCE-SUM" in text, stage
+        assert "公司公告" not in materials.PR_ORDER
+
+
+def test_stance读不回给占位_摘要出错不吞(tmp_path, monkeypatch):
+    import pytest
+    d = _run_dir(tmp_path)
+    _w(d, "stance_a.json", "{坏的")
+    text, _ = materials.build_pack(d, _ledger(), AS_OF, stage="brief")
+    assert "（stance_a.json 读不回）" in text
+    (tmp_path / "x").mkdir()
+    d2 = _run_dir(tmp_path / "x")
+    monkeypatch.setattr(materials.round_digest, "stance_digest",
+                        lambda s: (_ for _ in ()).throw(RuntimeError("bug")))
+    with pytest.raises(RuntimeError):
+        materials.build_pack(d2, _ledger(), AS_OF, stage="brief")
+
+
+def test_宏观跟踪指标说明在macro_view存在时仍保留(tmp_path):
+    from ir_agent import macro_track as MT
+    d = _run_dir(tmp_path)
+    tracking = MT.WRITER_HEAD + "\n    · PMI（对应「需求」）：最新读数已入库"
+    _state(d, pr={"宏观定性": "宏观定性 DUP-BODY\n" + tracking})
+    text, _ = materials.build_pack(d, _ledger(), AS_OF, stage="brief")
+    assert "PMI（对应「需求」）" in text and "DUP-BODY" not in text
+    (d / "macro_view.md").unlink()
+    text, _ = materials.build_pack(d, _ledger(), AS_OF, stage="brief")
+    assert "DUP-BODY" in text and "PMI（对应「需求」）" in text
+
+
+def test_研报正文争议记录不进材料包(tmp_path):
+    d = _run_dir(tmp_path, report=True)
+    _w(d, "争议记录_研报正文.md", "# 争议记录：研报正文\n\n## [数字] 旧　#a1\n\n- 争议句（终稿句号）：S1\n\n"
+       "## 请选择\n\n- [x] STALE-RULING\n")
+    text, _ = materials.build_pack(d, _ledger(), AS_OF, stage="report")
+    assert "STALE-RULING" not in text and "研报正文" not in text
+
+
+def test_简报阶段_本阶段争议记录也标未经人审(tmp_path):
+    d = _run_dir(tmp_path)
+    rec = "# x\n\n## [数字] 份额　#a1\n\n- 争议句（终稿句号）：S3\n\n## 请选择\n\n- [x] 采用撰写者稿\n"
+    _w(d, "争议记录_因子联网结论.md", rec)
+    _w(d, "争议记录_战略.md", rec)
+    text, _ = materials.build_pack(d, _ledger(), AS_OF, stage="brief")
+    m = materials.BRIEF_MARK
+    assert f"### 争议记录_因子联网结论.md（人工裁决）{m}" in text
+    assert f"### 争议记录_因子联网结论.md（讨论部分）{m}" in text
+    assert f"### 争议记录_战略.md（人工裁决）{m}" not in text
+    r, _ = materials.build_pack(d, _ledger(), AS_OF, stage="report")
+    assert m not in r.split("## 第一层")[1]
+
+
+def test_外部资料一行带说明差异从何而来():
+    ext = next(r for r in materials.MANIFEST if "外部资料" in r.name)
+    assert ext.helps.endswith("仅作对照，不得反推本报告假设；说明差异从何而来")
+
+
+def test_降级第四步_合并行出现_口径说明去掉占位符行(tmp_path):
+    d = _run_dir(tmp_path, report=True)
+    many = {"rounds": [dict(LOOP["rounds"][0], n=i) for i in (1, 2, 3)]}
+    _w(d, "strategy_loop.json", json.dumps(many, ensure_ascii=False))
+    _state(d, pr={"商业周期": "口径行 KEEP-LINE\n数据行 DROP-LINE [[macro.pmi@2026-10]]"})
+    text, notes = materials.build_pack(d, _ledger(), AS_OF, stage="report", budget=1)
+    assert len(notes) == 4
+    assert "第 1–2 轮：致命 2 项" in text
+    assert "KEEP-LINE" in text and "DROP-LINE" not in text

@@ -3909,10 +3909,11 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
         # 材料经 `materials.build_pack` 一个出口（spec 5.8）：门① 全部文件加本阶段已完成的产物。
         # 读不出来退回只给平衡点结论的旧做法，不毙掉简报
         try:
-            pack, _ = materials.build_pack(out, r.ledger, as_of, stage="brief")
+            pack, pnotes = materials.build_pack(out, r.ledger, as_of, stage="brief")
+            skipped += pnotes                               # 降了什么，让人看得到
         except Exception as e:                              # noqa: BLE001
             pack = ""
-            skipped.append(f"前序材料包未生成（{e.__class__.__name__}）")
+            skipped.append(f"前序材料包未生成（{e.__class__.__name__}: {str(e)[:160]}）")
         body, _ = write_body(cat, client, code=code, period=r.period, brief=True,
                              context=pack or _with_dispute_note(_balance_context(sb)))
     except (AnalystRefused, ClaudeCliError) as e:
@@ -4586,7 +4587,7 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
 def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
                        relval_summary=""):
     """在简报之上补出完整研报 —— 第 8 节要拿估值结果与前面各节对账。"""
-    from ir_agent import materials
+    from ir_agent import materials, review_prompts
     from ir_agent.analyst import FactCatalog, write_body
 
     cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
@@ -4598,7 +4599,9 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
     try:
         pack, dnotes = materials.build_pack(out, r.ledger, r.as_of, stage="report")
     except Exception as e:                                  # noqa: BLE001
-        pack, dnotes = "", [f"前序材料包未生成（{e.__class__.__name__}）"]
+        pack, dnotes = "", [f"前序材料包未生成（{e.__class__.__name__}: {str(e)[:160]}）"]
+    # 退路上辩论三方同样拿到争议说明（与撰写者一致）
+    dmat = pack or review_prompts.DISPUTE_NOTE
     try:
         print("撰写完整研报（含估值一节）…", file=sys.stderr)
         full, _ = write_body(cat, client, code=code, period=r.period,
@@ -4616,13 +4619,13 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
         # 它们都在模型内部查一致性。质疑者是唯一被要求「找出站不住的地方」
         # 的角色，荒谬的量级恰恰是最容易被看出来的那种站不住。
         full, _upheld, debate_md, dnote = _debate_and_revise(
-            cat, full, client, r.period, materials=pack, material_notes=dnotes, out=out)
+            cat, full, client, r.period, materials=dmat, material_notes=dnotes, out=out)
         return full, client.total_cost_usd, "", debate_md, dnote
     except (AnalystRefused, ClaudeCliError) as e:
         dumped = _dump_refused(out, getattr(e, "raw", ""), WRITE_FAILED_REPORT) if out else ""
         tail = f"（最后一稿已落盘：{dumped}）" if dumped else ""
         return None, client.total_cost_usd, \
-            f"完整研报（{e.__class__.__name__}: {str(e)[:160]}）{tail}", "", ""
+            f"完整研报（{e.__class__.__name__}: {str(e)[:160]}）{tail}", "", "\n".join(dnotes)
 
 
 def report(outcome: ResearchOutcome, out_dir: str | None = None,
