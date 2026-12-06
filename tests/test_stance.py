@@ -660,8 +660,9 @@ class TestStanceNumberRules:
         cat, led = self._setup()
         ok = "平衡｜销量｜-2%｜8%｜18%｜取 8%：介于 -2% 与 18% 之间"
         c = self._client(self.BULL, self.BEAR, ok)
+        # 修复一轮：×100 的百分数写法只给比例类单位，所以要给单位
         run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
-                   ledger=led, as_of=date(2026, 6, 1))
+                   ledger=led, as_of=date(2026, 6, 1), units={"销量": "变化率"})
         assert len(c.seen) == 3
 
     def test_平衡点三次仍不过_StanceFailed(self):
@@ -678,3 +679,139 @@ class TestStanceNumberRules:
         from ir_agent import stance
         for t in (stance._RULES_COMMON, stance._BULL, stance._BEAR):
             assert "逐字照抄" not in t and "逐字引文" not in t
+
+
+class TestFixRound1:
+    """Task 15 修复一轮：占位符依据的数字、无「——出处」的转述、行自身数值、as_of 之后的文档、
+    裁决提示词的数字规则、标题近似匹配。"""
+
+    AS_OF = date(2026, 10, 13)
+
+    def _cp(self):
+        cp = Corpus(as_of=self.AS_OF)
+        cp.docs.append(_doc("覆铜板（CCL）价格上调公告", "建滔积层板宣布覆铜板价格上调10%。"))
+        return cp
+
+    def _ann(self, raw, cp=None, ledger=None, as_of=None):
+        from ir_agent.attribution import Evidence as Ev
+        from ir_agent.ledger import FactLedger
+        from ir_agent.stance import annotate
+        cp = cp or self._cp()
+        evs = parse_evidence(raw, corpus=cp)
+        return annotate(evs, ledger=ledger or FactLedger(), as_of=as_of or self.AS_OF,
+                        corpus=cp, evidence=Ev(annual="", corpus=cp))
+
+    def _led(self):
+        from ir_agent.ledger import Fact, FactLedger, Method
+        l = FactLedger()
+        l.put(Fact(key="revenue.yoy", value=D("-0.0121"), unit="ratio", currency=None,
+                   period="2025FY", as_of=date(2026, 4, 20), source_id="calc_x",
+                   method=Method.COMPUTED))
+        return l
+
+    # 1 占位符依据的渲染值是数字来源
+    def test_占位符依据的字面数字等于账本渲染值_不标注(self):
+        got = self._ann("空方｜销量｜营收同比下滑 1.21%｜[[revenue.yoy@2025FY]]", ledger=self._led())
+        assert got[0].unverified == ""
+
+    def test_占位符依据_字面数字对不上仍标注(self):
+        got = self._ann("空方｜销量｜营收同比下滑 9.99%｜[[revenue.yoy@2025FY]]", ledger=self._led())
+        assert "9.99" in got[0].unverified
+
+    # 2 无「——出处」的转述
+    def test_括号标题式转述解析到文档(self):
+        got = self._ann("多方｜价格｜建滔提价一成｜「建滔提价一成」（《覆铜板（CCL）价格上调公告》）")
+        assert got[0].unverified == "" and "覆铜板" in got[0].source and got[0].verbatim is False
+
+    def test_引文后另写标题的转述解析到文档(self):
+        got = self._ann("多方｜价格｜建滔提价一成｜《覆铜板（CCL）价格上调公告》「建滔提价一成」")
+        assert got[0].unverified == "" and "覆铜板" in got[0].source
+
+    def test_没有任何出处的转述仍给原提示_不谎称出处存在(self):
+        got = self._ann("多方｜价格｜建滔提价一成｜「建滔提价一成」")
+        assert "出处不存在：" in got[0].unverified and got[0].source == ""
+
+    def test_辩手规则要求写成引文加出处(self):
+        from ir_agent import stance
+        assert "——公告《标题》" in stance._RULES_COMMON
+
+    # 3 readable 在 test_readable_gates.py
+
+    # (b) 行自身数值：×100 只对比例类单位
+    def _setup(self):
+        from ir_agent.analyst import FactCatalog
+        cat, led = TestStanceNumberRules()._setup()
+        return cat, led
+
+    def _run(self, note, units):
+        from ir_agent.stance import run_stance
+        cat, led = self._setup()
+        t = TestStanceNumberRules()
+        c = t._client(t.BULL, t.BEAR, f"平衡｜销量｜1｜1.4｜2｜{note}")
+        try:
+            run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
+                       ledger=led, as_of=date(2026, 6, 1), units=units)
+        except StanceFailed as e:
+            return e
+        return None
+
+    def test_pp单位的行数值1点4_写140被拦(self):
+        assert self._run("取 140 个百分点", {"销量": "pp"}) is not None
+
+    def test_pp单位的行数值1点4_写1点4通过(self):
+        assert self._run("取 1.4 个百分点", {"销量": "pp"}) is None
+
+    def test_变化率单位_8个百分号写法通过(self):
+        from ir_agent.stance import run_stance
+        cat, led = self._setup()
+        t = TestStanceNumberRules()
+        c = t._client(t.BULL, t.BEAR, "平衡｜销量｜-2%｜8%｜18%｜取 8%")
+        run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat, ledger=led,
+                   as_of=date(2026, 6, 1), units={"销量": "变化率"})
+        assert len(c.seen) == 3
+
+    # (c) as_of 之后的文档不是数字来源
+    def test_平衡点数字只在晚于as_of的文档里_被拦(self):
+        from ir_agent.stance import run_stance
+        cat, led = self._setup()
+        cp = Corpus(as_of=date(2026, 12, 1))
+        late = _doc("后续公告", "公司披露产能 9999 万吨。")
+        object.__setattr__(late, "published", date(2026, 11, 20))
+        cp.docs.append(late)
+        t = TestStanceNumberRules()
+        c = t._client(t.BULL, t.BEAR, t.BAL_BADNUM)
+        with pytest.raises(StanceFailed):
+            run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat, ledger=led,
+                       as_of=date(2026, 6, 1), corpus=cp)
+
+    def test_平衡点数字在as_of之前的文档里_通过(self):
+        from ir_agent.stance import run_stance
+        cat, led = self._setup()
+        cp = Corpus(as_of=date(2026, 12, 1))
+        cp.docs.append(_doc("早先公告", "公司披露产能 9999 万吨。"))
+        t = TestStanceNumberRules()
+        c = t._client(t.BULL, t.BEAR, t.BAL_BADNUM)
+        run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat, ledger=led,
+                   as_of=date(2026, 6, 1), corpus=cp)
+        assert len(c.seen) == 3
+
+    # (e) 裁决提示词带数字规则
+    def test_两个裁决提示词都带数字规则(self):
+        from ir_agent import stance
+        from ir_agent import review_prompts as RP
+        for t in (stance._JUDGE_A, stance._JUDGE_B):
+            assert RP.NUMBER_RULES.strip() in t
+            assert "逐字照抄" not in t and "逐字引文" not in t
+
+    # (f) 标题近似匹配
+    def test_标题少了标点仍解析到文档(self):
+        evs = parse_evidence("多方｜价格｜涨价｜公告《覆铜板CCL价格上调公告》", corpus=self._cp())
+        assert evs[0].unverified == "" and "覆铜板" in evs[0].source
+
+    def test_标题漏了一段_给最接近提示(self):
+        evs = parse_evidence("多方｜价格｜涨价｜公告《覆铜板价格上调公告》", corpus=self._cp())
+        assert "最接近" in evs[0].unverified and "（CCL）" in evs[0].unverified
+
+    def test_标题近似但对不上_给最接近提示(self):
+        evs = parse_evidence("多方｜价格｜涨价｜公告《覆铜板（CCL）价格上调公吿》", corpus=self._cp())
+        assert "出处不存在：" in evs[0].unverified and "最接近" in evs[0].unverified
