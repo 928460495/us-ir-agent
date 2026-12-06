@@ -1959,9 +1959,11 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
         # 挑战者确实写了东西而它不合规，断流什么都没说明。调用方最外层那个
         # except 要留着 —— 撰写本身断流时手里根本没有正文可保。
         print(f"辩论未完成，保留正文：{str(e)[:80]}", file=sys.stderr)
-        return body, 0, "", (
+        # 材料包未生成 / 降级的说明不能跟着丢：辩论没跑成时它们没有辩论记录可进，就进这条说明
+        return body, 0, "", "\n".join([
             f"多空辩论未完成（{str(e)[:160]}）—— "
-            "正文**未经证伪环节**，其结论未被交叉质疑过，阅读时请留意")
+            "正文**未经证伪环节**，其结论未被交叉质疑过，阅读时请留意",
+            *(material_notes or [])])
 
     # 材料包降级 / 未生成的说明与放宽审计同一通道，进辩论记录（spec 2026-12-03 a-4）
     if material_notes:

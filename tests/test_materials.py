@@ -271,8 +271,11 @@ def test_简报阶段_本阶段争议记录也标未经人审(tmp_path):
     rec = "# x\n\n## [数字] 份额　#a1\n\n- 争议句（终稿句号）：S3\n\n## 请选择\n\n- [x] 采用撰写者稿\n"
     _w(d, "争议记录_因子联网结论.md", rec)
     _w(d, "争议记录_战略.md", rec)
+    _w(d, "争议记录_驱动因子分解.md", rec)
     text, _ = materials.build_pack(d, _ledger(), AS_OF, stage="brief")
     m = materials.BRIEF_MARK
+    assert f"### 争议记录_驱动因子分解.md（人工裁决）{m}" in text
+    assert f"### 争议记录_驱动因子分解.md（讨论部分）{m}" in text
     assert f"### 争议记录_因子联网结论.md（人工裁决）{m}" in text
     assert f"### 争议记录_因子联网结论.md（讨论部分）{m}" in text
     assert f"### 争议记录_战略.md（人工裁决）{m}" not in text

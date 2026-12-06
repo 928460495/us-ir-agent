@@ -230,3 +230,15 @@ def test_研报撰写失败时材料包说明仍被返回(monkeypatch, tmp_path)
     r = SimpleNamespace(ledger=FactLedger(), period="2026FY", as_of=AS_OF)
     res = full._write_full_report("NVDA", r, "简报", None, SimpleNamespace(summary=lambda: "DCF"), out=tmp_path)
     assert "前序材料包未生成（OSError: 读不到）" in res[4]
+
+
+def test_辩论失败时材料包说明仍在返回的说明里(monkeypatch):
+    for exc in (debate.DebateRefused("拒绝"), full.ClaudeCliError("断流")):
+        def boom(*a, **k):
+            raise exc
+        monkeypatch.setattr(full, "run_debate", boom)
+        body, n, md, note = full._debate_and_revise(
+            _cat(), "正文", None, "2026FY", materials="X",
+            material_notes=["前序材料包未生成（OSError: 读不到）", "材料包超长：降级-X"])
+        assert body == "正文" and "多空辩论未完成" in note
+        assert "前序材料包未生成（OSError: 读不到）" in note and "降级-X" in note
