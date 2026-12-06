@@ -80,15 +80,25 @@ _PROMPT = """为一份 A 股研究报告采集一个因子的数据。
 REVIEW_NOTE = (RP.REVIEW_NOTE.split("**只改被点名的句子**")[0]
                + "第 1 轮输出全稿；被退回后的第 2、3 轮，按退回时给的格式只输出补丁"
                  "（需要补文章时，审核者会写「句：新增」，用 `增 末尾:` 补上文章行）。\n")
+# 审核循环路径（`gaps._from_web`）用 PROMPT；不经审核的单次检索（`search`，宏观跟踪指标用）用
+# PROMPT_PLAIN —— 不描述它没有的审核循环，数字仍按旧写法提示。
 PROMPT = (_PROMPT.replace("{number_rules}", RP.NUMBER_RULES.rstrip("\n"))
           .replace("{review_note}", REVIEW_NOTE))
+PROMPT_PLAIN = (_PROMPT.replace("{number_rules}", "- 结论里的数字**尽量沿用原文的写法与单位**。代码会拿每个数字去你列的文章里\n"
+                                "  找出处，找不到的会被标出来请人重点核对。")
+                .replace("{review_note}\n", ""))
 
 # 美股版：换市场、加美国来源优先级（与 openweb.PROMPT_US 同一套规则）；格式与硬性要求逐字一致
 from ir_agent.sources.web import US_SOURCE_RULES  # noqa: E402
 
-PROMPT_US = PROMPT.replace("为一份 A 股研究报告", "为一份美股研究报告").replace(
-    "- 找不到就一行都不要输出，**不要用推测填充**。",
-    "- 找不到就一行都不要输出，**不要用推测填充**。" + US_SOURCE_RULES)
+def _us(p: str) -> str:
+    return p.replace("为一份 A 股研究报告", "为一份美股研究报告").replace(
+        "- 找不到就一行都不要输出，**不要用推测填充**。",
+        "- 找不到就一行都不要输出，**不要用推测填充**。" + US_SOURCE_RULES)
+
+
+PROMPT_US = _us(PROMPT)
+PROMPT_US_PLAIN = _us(PROMPT_PLAIN)
 
 
 @dataclass
@@ -287,8 +297,10 @@ def _fetch_one(url: str) -> dict:
 
 
 def prompt_for(factor_label: str, factor_key: str, industry: str, as_of: date,
-               us: bool = False) -> str:
-    return (PROMPT_US if us else PROMPT).format(
+               us: bool = False, review: bool = True) -> str:
+    """`review=True`：审核循环路径的提示词（带数字写法与补丁说明）；`False`：单次检索。"""
+    base = (PROMPT_US, PROMPT) if review else (PROMPT_US_PLAIN, PROMPT_PLAIN)
+    return (base[0] if us else base[1]).format(
         industry=industry, factor=factor_label, key=factor_key, as_of=as_of.isoformat())
 
 
@@ -310,4 +322,5 @@ def search(client, factor_label: str, factor_key: str, industry: str,
     **调用方必须传入已开启 WebSearch/WebFetch 的 client**（同 `web.search`）。
     """
     web.require_web()
-    return read(client(prompt_for(factor_label, factor_key, industry, as_of, us)), as_of)
+    return read(client(prompt_for(factor_label, factor_key, industry, as_of, us, review=False)),
+                as_of)

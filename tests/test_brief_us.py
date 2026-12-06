@@ -72,7 +72,7 @@ def test_美股因子检索提示_两个入口都分市场(web_on):
 def test_A股因子检索提示逐字不变(web_on):
     from ir_agent.sources import conclusions, web
     for fn, mod in ((web.search, web), (conclusions.search, conclusions)):
-        assert _captured(fn) == mod.PROMPT.format(industry="FF49-35", factor="平均售价变化率",
+        assert _captured(fn) == getattr(mod, "PROMPT_PLAIN", mod.PROMPT).format(industry="FF49-35", factor="平均售价变化率",
                                                   key="f_asp", as_of=AS_OF.isoformat())
 
 

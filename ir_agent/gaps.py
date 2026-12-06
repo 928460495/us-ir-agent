@@ -449,10 +449,22 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date, us: bool,
                           note=f"联网结论未能通过审核流程（{str(e)[:120]}）—— 结论未采纳，取值为估计")
     got = loop.view
     res = loop.review
-    if loop.escalated and not loop.disputes:
-        res = E.settle(res, loop.escalation)      # 升级解决了：披露审核者改过什么，不带着第 3 轮的致命项
-    if loop.disputes:
-        CR.apply_disputes(got, loop.draft, loop.disputes)
+    if loop.escalated:
+        # 因子阶段有争议也继续，所以不论有无争议都要结算：升级解决/撤销的条目不再算致命，
+        # 真正没解决的（记录里「仍致命」）`settle` 照旧留着。
+        res = E.settle(res, loop.escalation)
+    # 一份争议记录收所有因子：条目名与锚点带上因子键，跨因子不重名。
+    pre = E.anchor_of(f.key)
+    for d in loop.disputes:
+        if not d.item.startswith(f.key):
+            d.item = f"{f.key}·{d.item}"
+        if not d.anchor.startswith(pre):
+            d.anchor = pre + d.anchor
+    orphans = CR.apply_disputes(got, loop.draft, loop.disputes) if loop.disputes else []
+    orphan_note = "".join(
+        f"；{d.kind} {d.item} 的争议没有对应的幸存结论，记在这里："
+        + E.MARKER.format(module=CR.MODULE, anchor=d.anchor) for d in orphans)
+    keep = dict(disputes=list(loop.disputes), review=res, escalation=dict(loop.escalation), loop=loop)
 
     # ── ④：模型综合结论 + 引用文章（spec 2026-10-13 ②）─────
     # 结论可以综合、可以改写；代码只做了机械比对，结果全是标注。
@@ -461,7 +473,7 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date, us: bool,
     if not got.items:
         why = "；".join(got.dropped) or "没搜到可用的结论"
         return FactorData(factor=f, status=MISSING,
-                          note=f"{why} —— 取值为估计")
+                          note=f"{why} —— 取值为估计{orphan_note}", **keep)
     arts: list[Article] = []
     for c in got.items:
         c.base_end = base_end
@@ -485,7 +497,7 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date, us: bool,
             + (f"（其中 {flagged} 条带 ⚠）" if flagged else ""))
     if loop.disputes:
         note += (f"；{len(loop.disputes)} 项经三轮审核与升级仍有争议，结论保留并带「待人工裁决」标记，"
-                 "不得作为判断项的依据")
+                 "不得作为判断项的依据") + orphan_note
     if got.dropped:
         note += "；" + "；".join(got.dropped)
     degraded = any(a.degraded for a in arts)
@@ -495,8 +507,7 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date, us: bool,
                  "被代理劫持，IP 层校验无从进行）——内网地址拦截本轮"
                  "依赖代理侧")
     return FactorData(factor=f, status=EXTERNAL, findings=got.items, note=note,
-                      host_check_degraded=degraded, disputes=list(loop.disputes),
-                      review=res, escalation=dict(loop.escalation), loop=loop)
+                      host_check_degraded=degraded, **keep)
 
 
 def collect(client, decomps: list[Decomposition], ledger: FactLedger,

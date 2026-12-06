@@ -50,7 +50,7 @@ LEVELS = """\
 
 **分级参照**（同类问题照此定级，不要一律判致命）：
 - 致命：结论没有依据或依据与结论方向相反；叙事与数字矛盾；算式的操作数口径、期间、
-  量级不一致。
+  量级不一致；把公司自身优势当成行业五力。
 - 提醒：依据单薄但方向正确；偏离历史基率而理由不足；风险或趋势没写全；转述略有夸大。
 - 待采集：判断方向对，但检验它所需的数据还没有。
 """
@@ -71,27 +71,35 @@ RULES = "\n".join([REVIEWER_HEAD.format(subject="因子联网结论"), LEVELS, J
 
 # ---------- 句号定位 ----------
 
-def locate(draft: str, items: list) -> dict[int, tuple]:
-    """每条结论（按 `id`）在稿子里占的句号。一行一句；结论内部若含句号会拆成几句，全部算它的。"""
-    sents = S.split(draft)
+def _spans(draft: str) -> list[tuple[int, int]]:
     spans, pos = [], 0
-    for s in sents:
+    for s in S.split(draft):
         start = draft.find(s.text, pos)
         start = pos if start < 0 else start
         spans.append((start, start + len(s.text)))
         pos = start + len(s.text)
+    return spans
+
+
+def sentences_of(draft: str, src: str, start: int = 0, spans=None) -> tuple[tuple, int]:
+    """原稿行 `src` 占的句号（行内有「。」会拆成几句，全算）及它在稿子里的结束位置。找不到给 ()。"""
+    spans = _spans(draft) if spans is None else spans
+    at = draft.find(src, start) if src else -1
+    if at < 0 and src:
+        at = draft.find(src)
+    if at < 0:
+        return (), start
+    end = at + len(src)
+    return tuple(k for k, (a, b) in enumerate(spans, 1) if a < end and b > at), end
+
+
+def locate(draft: str, items: list) -> dict[int, tuple]:
+    """每条结论（按 `id`）在稿子里占的句号。一行一句；结论内部若含句号会拆成几句，全部算它的。"""
+    spans = _spans(draft)
     out: dict[int, tuple] = {}
     cur = 0
     for c in items:
-        at = draft.find(c.src, cur) if c.src else -1
-        if at < 0 and c.src:
-            at = draft.find(c.src)
-        if at < 0:
-            out[id(c)] = ()
-            continue
-        end = at + len(c.src)
-        cur = end
-        out[id(c)] = tuple(k for k, (a, b) in enumerate(spans, 1) if a < end and b > at)
+        out[id(c)], cur = sentences_of(draft, c.src, cur, spans)
     return out
 
 
@@ -133,6 +141,13 @@ def code_issues(raw: str, searched) -> list[Verdict]:
     where = locate(raw, searched.items)
     for c, name in _labels(searched):
         sents = where.get(id(c), ())
+        if c.dropped:
+            why = "；".join(
+                ("出处晚于研究时点：" if "晚于" in x else "出处不存在：") + x for x in c.dropped)
+            out.append(Verdict("代码", f"{name} 出处作废", "致命", why,
+                               suggest="改引有网址、且发布日期不晚于研究时点的已列文章（`依据 <编号>`），"
+                                       "或补一行文章；拿不出合格出处就删去该依据", sentences=sents,
+                               origin="code"))
         sources = [a.text for a in c.articles if a.opened]
         issues = numcheck.check(c.bare_claim(), sources)
         if not issues:
@@ -144,12 +159,12 @@ def code_issues(raw: str, searched) -> list[Verdict]:
                            suggest="数字照抄所引文章里的原数，或去掉这个数字，或改引一篇代码打得开、"
                                    "且确实写了这个数字的文章；算式的操作数也要照抄",
                            sentences=sents, origin="code"))
-    lines = [(s.text, k) for k, s in enumerate(S.split(raw), 1)]
+    spans = _spans(raw)
     for content, msg in getattr(searched, "dropped_lines", []):
-        ks = tuple(k for t, k in lines if content[:40] in t) or ()
+        ks, _ = sentences_of(raw, content, 0, spans)
         out.append(Verdict("代码", f"结论作废 {content[:24]}", "致命", msg,
                            suggest="补全依据（`依据 <文章编号>`）并保证所引文章有网址、有不晚于研究时点的发布日期；"
-                                   "或删掉这一行", sentences=ks[:1], origin="code"))
+                                   "或删掉这一行", sentences=ks, origin="code"))
     return out
 
 
@@ -223,16 +238,16 @@ def run(writer, judge, *, prompt: str, first_raw: str, factor_label: str, indust
                   start_draft=first_raw)
 
 
-def apply_disputes(searched, draft: str, disputes: list) -> None:
+def apply_disputes(searched, draft: str, disputes: list) -> list:
     """争议保留结论、在 `claim` 末尾加标记（spec 5.5 U9）。争议涉及的句子落在哪条结论上就标哪条；
-    落在文章行上的标在引了那篇文章的结论上；定位不到的标在最后一条结论上。"""
+    落在文章行上的标在引了那篇文章的结论上。**落不到任何幸存结论的（作废行、无句号）绝不标到无关
+    结论上**：原样返回，由调用方记进因子层面的 note（同样带标记、同样挡门② 签名）。"""
     from ir_agent import escalation as E
 
     items = searched.items
-    if not items:
-        return
     where = locate(draft, items)
     lines = [s.text for s in S.split(draft)]
+    orphans: list = []
     for d in disputes:
         hit: list = []
         for n in d.sentences:
@@ -240,5 +255,9 @@ def apply_disputes(searched, draft: str, disputes: list) -> None:
             if not hit and 1 <= n <= len(lines) and (m := _ART_LINE.match(lines[n - 1])):
                 hit += [c for c in items if any(a.no == m.group(1) for a in c.articles)]
         ids = {id(c) for c in hit}
-        for c in [x for x in items if id(x) in ids] or [items[-1]]:
+        targets = [x for x in items if id(x) in ids]
+        if not targets:
+            orphans.append(d)
+        for c in targets:
             c.claim += E.MARKER.format(module=MODULE, anchor=d.anchor)
+    return orphans

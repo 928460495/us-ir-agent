@@ -2516,18 +2516,22 @@ def _write_factor_records(out: Path, factor_data: dict) -> list[Path]:
 
 
 def _unresolved_factor_marks(out: Path) -> list[str]:
-    """`factors.json` 里还带「待人工裁决」标记的因子结论（门② 签名前必须清零）。"""
+    """`factors.json` 里还带「待人工裁决」标记的因子结论与因子说明（门② 签名前必须清零）。
+    **读不回就拒签**（fail closed）：读不出来就无从知道有没有标记。"""
     f = out / FACTORS_JSON
     if not f.exists():
         return []
     try:
         raw = json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    marks: list[str] = []
-    for fd in (raw.get("factors") or {}).values() if isinstance(raw, dict) else []:
-        for c in (fd or {}).get("conclusions") or []:
-            marks += escalation.MARKER_RE.findall(str((c or {}).get("claim", "")))
+        facs = (raw.get("factors") or {}).values()
+        marks: list[str] = []
+        for fd in facs:
+            marks += escalation.MARKER_RE.findall(str((fd or {}).get("note", "")))
+            for c in (fd or {}).get("conclusions") or []:
+                marks += escalation.MARKER_RE.findall(str((c or {}).get("claim", "")))
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        raise SystemExit(f"{f} 读不回（{e.__class__.__name__}: {str(e)[:100]}），无法确认还有没有待人工裁决的"
+                         "因子结论 —— 修好 factors.json（或重跑 --brief）再签名") from e
     return marks
 
 
