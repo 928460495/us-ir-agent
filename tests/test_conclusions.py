@@ -210,3 +210,12 @@ class TestBaseEnd:
 
     def test_基期末未知_不标(self):
         assert "资料早于基期" not in self._c(date(2020, 1, 1)).flags()
+
+
+def test_格式说明_审核循环版示例带标签_单次版不带():
+    """数字声明制（用户 2026-12-07 追加）：走审核循环的提示词示范 ⟨⟩，单次检索版沿用旧写法。"""
+    from ir_agent.sources import conclusions as C
+    for p in (C.PROMPT, C.PROMPT_US):
+        assert "稼动率约 ⟨78%⟩" in p
+    for p in (C.PROMPT_PLAIN, C.PROMPT_US_PLAIN):
+        assert "稼动率约 78%" in p and "⟨" not in p
