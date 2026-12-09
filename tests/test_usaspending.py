@@ -204,3 +204,38 @@ def test_联邦合同取到时说明进资料摘要_不进未生成清单(monkey
                                                                      source="sec_submissions", payload={"fiscalYearEnd": "1231", "name": "Palantir Technologies Inc."},
                                                                      url="u", fetched_at=datetime.now())}), AS_OF)
     assert "USAspending" in err
+
+
+# spec 2026-12-09 ③：SEC 登记的曾用名并进公司名词表（ADBE-1209：ADOBE SYSTEMS FEDERAL LLC 漏认）
+
+ADBE_ROWS = [{"name": "ADOBE SYSTEMS FEDERAL LLC", "amount": 1000}]
+
+
+def test_曾用名里的词_承接方名称可以带(monkeypatch, tmp_path):
+    _stub(monkeypatch, ADBE_ROWS)
+    facts, notes = fetch_contracts("ADOBE INC.", AS_OF, SnapshotStore(tmp_path), former=("ADOBE SYSTEMS INC",))
+    assert facts[0].value == D(1000) and "ADOBE SYSTEMS FEDERAL LLC" in notes[0]
+
+
+def test_不给曾用名_照旧不纳入(monkeypatch, tmp_path):
+    _stub(monkeypatch, ADBE_ROWS)
+    facts, notes = fetch_contracts("ADOBE INC.", AS_OF, SnapshotStore(tmp_path))
+    assert facts == [] and "名称规则漏认" in notes[0]
+
+
+def test_曾用名不改检索词(monkeypatch, tmp_path):
+    calls = _stub(monkeypatch, ADBE_ROWS)
+    fetch_contracts("ADOBE INC.", AS_OF, SnapshotStore(tmp_path), former=("ADOBE SYSTEMS INC",))
+    assert calls[0][1]["json"]["filters"]["recipient_search_text"] == ["ADOBE"]
+
+
+def test_full_从submissions取曾用名并传下去(monkeypatch):
+    from ir_agent import full
+
+    got = {}
+    monkeypatch.setattr(usaspending, "fetch_contracts",
+                        lambda company, as_of, store, former=(): got.update(former=former) or ([], []))
+    sub = {"name": "ADOBE INC.", "formerNames": [{"name": "ADOBE SYSTEMS INC", "from": "1994", "to": "2018"}]}
+    full._us_federal_contracts(sub["name"], AS_OF, None, full._former_names(sub))
+    assert got["former"] == ("ADOBE SYSTEMS INC",)
+    assert full._former_names({}) == ()

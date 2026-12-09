@@ -5,8 +5,9 @@
 
 **名称匹配**：接口按承接方名称做模糊检索，会带出撞名的无关实体（「Apple Hospitality REIT」之于
 Apple Inc.）与近似名（「PALANTIRX LLC」）。只收：开头的核心词与公司名一致（泛词开头如 GENERAL
-要前两个词都对上）、且其余每个词都出现在公司名里或属于常见法人 / 政府业务后缀的承接方；承接方名称
-开头的 THE 去掉。纳入的逐个写进说明，没纳入的也列出供人复核。
+要前两个词都对上）、且其余每个词都出现在公司名（含 SEC 登记的曾用名）里或属于常见法人 / 政府业务
+后缀的承接方；承接方名称开头的 THE 去掉。曾用名只扩词表、不改检索词（ADOBE SYSTEMS FEDERAL LLC 之于
+现名 ADOBE INC.、曾用名 ADOBE SYSTEMS INC，spec 2026-12-09 ③）。纳入的逐个写进说明，没纳入的也列出供人复核。
 
 **有结果却一个都没纳入时不入账**（2026-11-15 终审）：那更可能是名称规则漏了（THE BOEING COMPANY），
 写一条官方级的「零联邦合同」是错误数据。只有接口确实返回空，才入账 0。
@@ -79,7 +80,8 @@ def _matches(recipient: str, core: list[str], company_words: set[str]) -> bool:
     return all(t in company_words or t in _ALLOWED_TAIL for t in toks[len(core):])
 
 
-def fetch_contracts(company: str, as_of: date, store) -> tuple[list[Fact], list[str]]:
+def fetch_contracts(company: str, as_of: date, store,
+                    former: tuple[str, ...] = ()) -> tuple[list[Fact], list[str]]:
     """→ ([gov.contract_obligations_ttm], 说明)。接口失败返回 ([], [说明])，不抛。"""
     core = core_words(company)
     if not core:
@@ -114,7 +116,7 @@ def fetch_contracts(company: str, as_of: date, store) -> tuple[list[Fact], list[
         cp.write_text(json.dumps({"fetched": fetched.isoformat(), "source_id": sid}), encoding="utf-8")
     rows = list(payload.get("results") or [])
 
-    company_words = set(_tokens(company))
+    company_words = set(_tokens(company)).union(*(_tokens(n) for n in former))
     taken, skipped = [], []
     for row in rows:
         name = str(row.get("name") or "")

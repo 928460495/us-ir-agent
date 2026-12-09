@@ -172,7 +172,8 @@ def _load_external_us(code: str, r, as_of: date) -> tuple[str, str, str]:
     r.consensus = cs
     notes: list[str] = ([fomc_err] if fomc_err else []) + peer_notes
     # 联邦合同（OFFICIAL）：政府承包商有实质数据，其他公司为零也是信息。公司名取 SEC 登记名
-    gov_facts, gov_notes = _us_federal_contracts(sub_payload.get("name") or "", as_of, r.store)
+    gov_facts, gov_notes = _us_federal_contracts(sub_payload.get("name") or "", as_of, r.store,
+                                                 _former_names(sub_payload))
     for f in gov_facts:
         r.ledger.put(f)
     # 入了账的说明是资料摘要，不是缺口；没入账的才进失败串（PLTR 实跑：成功的金额被渲染成「未生成」）
@@ -195,14 +196,20 @@ def _load_external_us(code: str, r, as_of: date) -> tuple[str, str, str]:
     return md, prompt, ("外部资料（" + "；".join(notes) + "）") if notes else ""
 
 
-def _us_federal_contracts(company: str, as_of: date, store) -> tuple[list, list[str]]:
+def _former_names(sub: dict) -> tuple[str, ...]:
+    """SEC submissions 的曾用名（`formerNames[].name`）—— 承接方常沿用旧名（spec 2026-12-09 ③）。"""
+    return tuple(n for x in (sub.get("formerNames") or []) if (n := str((x or {}).get("name") or "").strip()))
+
+
+def _us_federal_contracts(company: str, as_of: date, store,
+                          former: tuple[str, ...] = ()) -> tuple[list, list[str]]:
     """USAspending 近 12 个月联邦合同。公司名取不到不请求（按名称检索，空名会带出全表）。"""
     from ir_agent.sources import usaspending
 
     if not company.strip():
         return [], ["USAspending 未查（SEC 登记的公司名取不到）"]
     try:
-        return usaspending.fetch_contracts(company, as_of, store)
+        return usaspending.fetch_contracts(company, as_of, store, former)
     except Exception as e:                                  # noqa: BLE001
         return [], [f"USAspending 联邦合同不可用（{e.__class__.__name__}）"]
 
