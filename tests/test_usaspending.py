@@ -239,3 +239,10 @@ def test_full_从submissions取曾用名并传下去(monkeypatch):
     full._us_federal_contracts(sub["name"], AS_OF, None, full._former_names(sub))
     assert got["former"] == ("ADOBE SYSTEMS INC",)
     assert full._former_names({}) == ()
+
+
+def test_曾用名格式不对_不崩_当作没有():          # 终审 M6
+    from ir_agent import full
+
+    assert full._former_names({"formerNames": "ADOBE SYSTEMS INC"}) == ()
+    assert full._former_names({"formerNames": ["ADOBE SYSTEMS INC", None, {"name": "X CORP"}]}) == ("X CORP",)

@@ -198,7 +198,10 @@ def _load_external_us(code: str, r, as_of: date) -> tuple[str, str, str]:
 
 def _former_names(sub: dict) -> tuple[str, ...]:
     """SEC submissions 的曾用名（`formerNames[].name`）—— 承接方常沿用旧名（spec 2026-12-09 ③）。"""
-    return tuple(n for x in (sub.get("formerNames") or []) if (n := str((x or {}).get("name") or "").strip()))
+    rows = sub.get("formerNames")
+    if not isinstance(rows, list):            # 格式不对当没有，不让外部资料整段失败（终审 M6）
+        return ()
+    return tuple(n for x in rows if isinstance(x, dict) and (n := str(x.get("name") or "").strip()))
 
 
 def _us_federal_contracts(company: str, as_of: date, store,
