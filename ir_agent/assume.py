@@ -2395,7 +2395,8 @@ def decide(client, judg: dict, labels: list[str], context: str, *,
            decomps=None, factor_data: dict | None = None,
            base_margin: Decimal | None = None, anchor: dict | None = None,
            balances: list | None = None, catalog: str = "",
-           method_review=(), year_frame: str = "", source: str = "") -> AssumptionSet:
+           method_review=(), year_frame: str = "", source: str = "",
+           balance_doubts=()) -> AssumptionSet:
     """AI 填判断项，AI 审核（子项目三，spec 2026-10-15）。
 
     `client` 是填写者，`judge` 是审核者（必须显式给 —— 两个角色）。流程见
@@ -2415,7 +2416,7 @@ def decide(client, judg: dict, labels: list[str], context: str, *,
         body=body, as_of=as_of, code=code, decomps=decomps,
         factor_data=factor_data, base_margin=base_margin, anchor=anchor,
         balances=balances, catalog=catalog, method_review=method_review, year_frame=year_frame,
-        source=source)
+        source=source, balance_doubts=balance_doubts)
     a.judge_rounds = rounds
     return a
 
