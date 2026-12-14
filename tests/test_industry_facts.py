@@ -192,3 +192,13 @@ def test_空聚合不产出垃圾事实():
     assert a.coverage == D(0)
     keys = {f.key for f in industry_facts(a)}
     assert "industry.revenue" not in keys
+
+
+# ── 2026-12-14 审查 3.1：行业规模是金额事实，带币种（纵深防御，单位换算本身不依赖它）──
+
+def test_行业规模金额事实带币种():
+    rev = {"600519": 100, **{f"00000{i}": 50 for i in range(6)}}
+    cn = {f.key: f for f in industry_facts(_agg(rev, missing=[]))}
+    us = {f.key: f for f in industry_facts(_agg(rev | {"AAPL": 100}, missing=[], target="AAPL"))}
+    assert cn["industry.revenue"].currency == "CNY"
+    assert us["industry.revenue"].currency == "USD"
