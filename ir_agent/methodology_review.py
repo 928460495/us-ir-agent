@@ -514,8 +514,8 @@ def extra_facts(model, *, ledger, as_of, sections=None, corpus=None,
 
 
 def revenue_scale(ledger) -> tuple[Decimal, str]:
-    """试算对照报表营收时的换算：与预研提示词给模型的营收单位一致 —— A 股亿元、美股百万美元
-    （`assume._base_revenue_scale` 同一口径）。按账本营收事实的币种判断。"""
+    """试算对照报表营收时的换算：与预研提示词给模型的营收单位一致 —— A 股亿元、美股百万美元。
+    取账本最近一期、最新披露的营收事实，交 `assume.revenue_scale_of` 判断（营收单位只在那里判断）。"""
     from ir_agent.assume import revenue_scale_of
     revs = [(p, fs) for (k, p), fs in (getattr(ledger, "_facts", None) or {}).items()   # noqa: SLF001
             if k == "revenue" and fs]

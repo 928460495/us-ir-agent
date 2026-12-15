@@ -169,7 +169,10 @@ class Row:
     raw: tuple = ()
 
 
-_PP_UNITS = frozenset({"pp", "%", "％", "百分比", "百分点", "个百分点"})
+# 比率（账本存小数）填进下列单位的因子时的倍数（推迟次要 #6：千分比 / 基点此前按原值填）
+_RATIO_SCALE = {"pp": 100, "%": 100, "％": 100, "百分比": 100, "百分点": 100, "个百分点": 100,
+                "‰": 1000, "千分比": 1000, "千分点": 1000, "基点": 10000, "bp": 10000, "bps": 10000}
+_PP_UNITS = frozenset(k for k, v in _RATIO_SCALE.items() if v == 100)
 
 
 # 单位 = 数量词前缀 + 余下部分（审查 2026-12-14 3.1）。ADBE-1213：账本美元原值 5,864,000,000 填进
@@ -191,7 +194,7 @@ def _split_unit(unit: str) -> tuple[Decimal, str]:
     """单位 → (数量词倍数, 余下部分)：「十亿美元」→ (10⁹, 美元)，「万元/吨」→ (10⁴, 元/吨)。
     百分比、百分点、千分比之类整词不拆（「百分比」不是「百 + 分比」）。"""
     u = _UNIT_ALIAS.get((unit or "").strip(), (unit or "").strip())
-    if u in _PP_UNITS or u[:2] in ("百分", "千分", "万分"):
+    if u in _RATIO_SCALE or u[:2] in ("百分", "千分", "万分"):
         return Decimal(1), u
     for word, scale in _PREFIX:
         if u == word:                            # 单写数量词（「万」「亿」）：余下部分为空（终审 I2）
@@ -215,8 +218,8 @@ def _as_unit(fact, unit: str) -> Decimal | None:
       单位（x 与 倍）→ 原值。
     """
     if fact.unit == "ratio":
-        if unit in _PP_UNITS:
-            return fact.value * 100
+        if (u := (unit or "").strip()) in _RATIO_SCALE:
+            return fact.value * _RATIO_SCALE[u]
         u_scale, u_base = _split_unit(unit)
         if u_scale != 1 or _money_of(u_base):
             return None                  # 比率填金额 / 带数量词的因子：量级无从谈起，交 AI（2026-12-15 M3）
@@ -2697,7 +2700,8 @@ def _annual_gm_hist(cal: dict) -> list:
 def revenue_scale_of(fact) -> tuple[Decimal, str]:
     """账本营收事实 → 工作簿口径的 (倍数, 单位)：ashare-dcf 亿元，us-dcf 百万美元。**营收单位只在这里
     判断**（2026-12-15 M5：此前第 0 年对账看股票代码、基期营收看事实单位、方法论试算看币种，三处各判）。"""
-    if getattr(fact, "unit", None) == "美元" or getattr(fact, "currency", None) == "USD":
+    u = (getattr(fact, "unit", None) or "").strip()
+    if _UNIT_ALIAS.get(u, u) == "美元" or getattr(fact, "currency", None) == "USD":
         return Decimal(10) ** 6, "百万美元"
     return Decimal(10) ** 8, "亿元"
 
