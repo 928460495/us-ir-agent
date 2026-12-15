@@ -562,3 +562,13 @@ def test_比率不填金额或带数量词因子_M3(unit):
 @pytest.mark.parametrize("unit", ["比例", "变化率", "x"])
 def test_比率填比例变化率x照旧原值(unit):
     assert _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "0.85", "ratio")])["商业占比"].value == D("0.85")
+
+
+def test_第0年对账单位按账本营收事实_M5():
+    led = _ledger()
+    led.put(Fact(key="revenue", value=D("95000000000"), unit="美元", period="2025FY",
+                 as_of=date(2026, 4, 2), source_id="t", method=Method.REPORTED))
+    a = assume.parse(_level_lines(), 1, decomps=LEVEL)
+    a.code = "600519"
+    f = _check(a, 1, LEVEL, ledger=led)
+    assert any("水平模式第 0 年合成营收" in x and "百万美元" in x for x in f.blocking)

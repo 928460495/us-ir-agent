@@ -1865,7 +1865,7 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
         if a.base_margin is None:
             a.base_margin = base_margin
         _fill_from_ledger(a, ledger, as_of)
-        _check_factors(a, years, decomps, base_margin, anchor, facts)
+        _check_factors(a, years, decomps, base_margin, anchor, facts, ledger=ledger)
     else:
         _check_scalar(a, years, facts, anchor)
     if balances:
@@ -2067,7 +2067,7 @@ def _fill_from_ledger(a: AssumptionSet, ledger: FactLedger, as_of: date) -> None
 
 def _check_factors(a: AssumptionSet, years: int, decomps,
                    base_margin: Decimal | None, anchor: dict | None,
-                   facts: "Facts") -> None:
+                   facts: "Facts", ledger=None) -> None:
     """分解模式下的计算前提与事实。
 
     重复行、缺年份、缺基期 → 算不下去；合成后三档不单调、「无数据（估计）」
@@ -2121,7 +2121,7 @@ def _check_factors(a: AssumptionSet, years: int, decomps,
         facts.problems += _monotonic_problems(a, base_margin, a.margin_bases)
         facts.problems += _anchor_split_problems(a, base_margin)
         if m.mode == "水平":
-            _year0_reconcile(a, base_margin, given_margin, facts)
+            _year0_reconcile(a, base_margin, given_margin, facts, ledger)
     except AssumeFailed as e:
         facts.blocking.append(str(e))
 
@@ -2140,10 +2140,10 @@ def _fmt_amt(v: Decimal) -> str:
 
 
 def _year0_reconcile(a: AssumptionSet, base_margin: Decimal, given_margin: Decimal | None,
-                     facts: "Facts") -> None:
-    from ir_agent.market import is_us
+                     facts: "Facts", ledger=None) -> None:
+    from ir_agent.methodology_review import revenue_scale
     p = _simulate(a, Case.BASE, base_margin)        # 第 0 年由基期因子算出，与档位无关
-    unit = "百万美元" if is_us(a.code) else "亿元"
+    unit = revenue_scale(ledger)[1]                 # 与基期营收同一处判断（revenue_scale_of）
     if p.revenue0 is not None:
         if a.base_revenue is None:
             facts.problems.append("水平模式第 0 年合成营收：报表没有第 0 年营收，无法对账")
@@ -2688,10 +2688,17 @@ def _annual_gm_hist(cal: dict) -> list:
     return gm_hist[:n_annual]
 
 
+def revenue_scale_of(fact) -> tuple[Decimal, str]:
+    """账本营收事实 → 工作簿口径的 (倍数, 单位)：ashare-dcf 亿元，us-dcf 百万美元。**营收单位只在这里
+    判断**（2026-12-15 M5：此前第 0 年对账看股票代码、基期营收看事实单位、方法论试算看币种，三处各判）。"""
+    if getattr(fact, "unit", None) == "美元" or getattr(fact, "currency", None) == "USD":
+        return Decimal(10) ** 6, "百万美元"
+    return Decimal(10) ** 8, "亿元"
+
+
 def _base_revenue_scale(fact) -> Decimal:
-    """账本营收（元 / 美元）→ 工作簿口径：ashare-dcf 以亿元计，us-dcf 以百万美元计。
-    此前一律除以 1e8，美股的基期营收因此比工作簿小一百倍（审查发现）。"""
-    return Decimal(10 ** 6) if fact.unit == "美元" else Decimal(10 ** 8)
+    """账本营收（元 / 美元）→ 工作簿口径。此前一律除以 1e8，美股的基期营收因此比工作簿小一百倍（审查发现）。"""
+    return revenue_scale_of(fact)[0]
 
 
 def _base_margin_of(cal: dict) -> Decimal:

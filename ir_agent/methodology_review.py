@@ -453,7 +453,7 @@ def ledger_decl_lines(model, *, ledger, as_of) -> list[str]:
         if lb is not None and lb.ref == f"{key}@{per}":
             if lb.value is None:
                 line += f"（{lb.reason}）"
-            elif lb.value != fact.value or f.unit != fact.unit:
+            elif lb.value != fact.value:
                 line += f"，已换算为 {_num(lb.value)} {f.unit}（代码按此填基期）"
             else:
                 line += "（代码按此填基期）"
@@ -516,11 +516,11 @@ def extra_facts(model, *, ledger, as_of, sections=None, corpus=None,
 def revenue_scale(ledger) -> tuple[Decimal, str]:
     """试算对照报表营收时的换算：与预研提示词给模型的营收单位一致 —— A 股亿元、美股百万美元
     （`assume._base_revenue_scale` 同一口径）。按账本营收事实的币种判断。"""
-    for (k, _p), facts in (getattr(ledger, "_facts", None) or {}).items():   # noqa: SLF001
-        if k == "revenue" and facts:
-            if facts[0].currency == "USD":
-                return Decimal(10) ** 6, "百万美元"
-            break
+    from ir_agent.assume import revenue_scale_of
+    revs = [(p, fs) for (k, p), fs in (getattr(ledger, "_facts", None) or {}).items()   # noqa: SLF001
+            if k == "revenue" and fs]
+    if revs:            # 与基期营收同一条事实：最近一期、最新披露（bucket 按 as_of 升序）
+        return revenue_scale_of(max(revs, key=lambda x: x[0])[1][-1])
     return Decimal(10) ** 8, "亿元"
 
 
