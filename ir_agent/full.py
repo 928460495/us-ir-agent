@@ -3673,7 +3673,8 @@ def _stance_round(client, out, fname, round_, subjects, ctx, cat, r,
                 skipped.append(f"多空辩论{round_}：沿用已有产物"
                                f"（要重抽加 --refresh-stance）")
             # 人补写的、沿用的也核对量级与 billion 换算（终审 I1：此前只重算量级，把 billion 疑点冲掉了）
-            res.doubts = (stance.unit_doubts(res.balances, units or {})
+            res.doubts = (res.read_doubts                       # 写坏的平衡值（终审 2026-12-15 I2）
+                          + stance.unit_doubts(res.balances, units or {})
                           + stance.billion_doubts([b.note for b in res.balances],
                                                   stance.corpus_text(getattr(r, "corpus", None)))
                           # 理由里核不上的数字同样重核（2026-12-13：数字问题只记疑点，读回时不能丢）
