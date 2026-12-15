@@ -336,3 +336,15 @@ def test_market_inputs取最新报价(monkeypatch):
                      source_id="q", method=Method.REPORTED))
     got = M.market_inputs("AAPL", date(2026, 3, 1), _Store(), led)
     assert got["quote"]["price"] == 120.0
+
+
+def test_market_inputs日线超时仍为30秒(monkeypatch):
+    """改走 us_quotes._http 后超时不能悄悄变成 20 秒（第三轮终审）：6 年日线在慢代理下需要更久。"""
+    import requests
+    seen = {}
+    rows = [{"date": "2026-01-02T00:00:00.000Z", "close": 10, "adjClose": 10, "splitFactor": 1}]
+    _mi_env(monkeypatch, rows=rows)
+    monkeypatch.setattr(requests, "get", lambda *a, **k: (seen.update(timeout=k.get("timeout")),
+                                                          type("R", (), {"status_code": 200, "json": lambda s: rows})())[1])
+    M.market_inputs("AAPL", date(2026, 3, 1), _Store(), FactLedger())
+    assert seen["timeout"] == 30

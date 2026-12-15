@@ -59,9 +59,9 @@ def _env(name: str) -> str:
     return v
 
 
-def _http(url: str, what: str, **kw):
+def _http(url: str, what: str, timeout: int = TIMEOUT, **kw):
     try:
-        r = requests.get(url, timeout=TIMEOUT, **kw)
+        r = requests.get(url, timeout=timeout, **kw)
     except requests.RequestException as e:   # 异常文本可能带 key，不透传
         raise QuoteUnavailable(f"{what} 网络错误 {e.__class__.__name__}") from None
     if r.status_code != 200:

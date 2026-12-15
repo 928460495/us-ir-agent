@@ -93,7 +93,8 @@ def market_inputs(ticker: str, as_of: date, store, ledger: FactLedger) -> dict:
     # 网络异常、非 200 一律报行情不可用（审查 3.13：此前 RequestException 原样抛出）；异常文本可能带 key，不透传
     rows = _http(TIINGO_URL.format(ticker=t), "Tiingo 日线",
                  params={"startDate": start, "endDate": as_of.isoformat()},
-                 headers={"Authorization": f"Token {_env('TIINGO_API_KEY')}"})
+                 headers={"Authorization": f"Token {_env('TIINGO_API_KEY')}"},
+                 timeout=30)                # 6 年日线，慢代理下比报价慢：沿用原来的 30 秒
     if not isinstance(rows, list) or not rows:
         raise QuoteUnavailable(f"Tiingo 日线为空（{t}）")
     store.save(source="tiingo_daily_history", payload=rows, url=TIINGO_URL.format(ticker=t),
