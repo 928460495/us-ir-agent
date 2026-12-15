@@ -56,7 +56,10 @@ def _get(url: str, hdr: dict | None = None, timeout: int = 30, retries: int = 3)
         except Exception as e:
             last = e
             time.sleep(0.4 * (i + 1))
-    raise DataError(f"请求失败（重试{retries}次）：{url[:80]} → {type(last).__name__}: {str(last)[:120]}")
+    # 只报「协议 + 主机 + 路径」，去掉查询串（审查 3.14：此前 url[:80] 恰好截在 apikey= 之前，换端点就会泄露）
+    u = urllib.parse.urlsplit(url)
+    where = f"{u.scheme}://{u.netloc}{u.path}"
+    raise DataError(f"请求失败（重试{retries}次）：{where} → {type(last).__name__}: {str(last)[:120]}")
 
 
 def _json(url: str, hdr: dict | None = None, **kw):
