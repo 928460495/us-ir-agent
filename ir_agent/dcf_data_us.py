@@ -84,25 +84,25 @@ def reconcile(frames: dict, ledger: FactLedger, as_of: date, fye: str) -> list[s
 
 def market_inputs(ticker: str, as_of: date, store, ledger: FactLedger) -> dict:
     """us-dcf 要的行情：现价（账本）、个股日线与拆股（Tiingo）、标普 500（FRED SP500）。"""
-    import requests
-
     from ir_agent.sources import fred
     from ir_agent.sources.edgar import normalize_ticker
-    from ir_agent.sources.us_quotes import TIINGO_URL, QuoteUnavailable, _env
+    from ir_agent.sources.us_quotes import TIINGO_URL, QuoteUnavailable, _env, _http
 
     start = (as_of - timedelta(days=366 * 6)).isoformat()
     t = normalize_ticker(ticker).lower()
-    r = requests.get(TIINGO_URL.format(ticker=t), params={"startDate": start, "endDate": as_of.isoformat()},
-                     headers={"Authorization": f"Token {_env('TIINGO_API_KEY')}"}, timeout=30)
-    if r.status_code != 200:
-        raise QuoteUnavailable(f"Tiingo 日线 HTTP {r.status_code}")
-    rows = r.json()
+    # 网络异常、非 200 一律报行情不可用（审查 3.13：此前 RequestException 原样抛出）；异常文本可能带 key，不透传
+    rows = _http(TIINGO_URL.format(ticker=t), "Tiingo 日线",
+                 params={"startDate": start, "endDate": as_of.isoformat()},
+                 headers={"Authorization": f"Token {_env('TIINGO_API_KEY')}"})
+    if not isinstance(rows, list) or not rows:
+        raise QuoteUnavailable(f"Tiingo 日线为空（{t}）")
     store.save(source="tiingo_daily_history", payload=rows, url=TIINGO_URL.format(ticker=t),
                fetched_at=datetime.now(), params={"startDate": start, "endDate": as_of.isoformat()})
     sp = fred.history("SP500", as_of - timedelta(days=366 * 6), as_of, store)
     mkt = pd.DataFrame({"Close": [float(v) for _, v in sp]}, index=pd.to_datetime([d for d, _ in sp]))
-    price = next((f for (k, _p), fs in ledger._facts.items() if k == "last_price"      # noqa: SLF001
-                  for f in fs if f.as_of <= as_of), None)
+    # 研究时点前**最新**一条报价（审查 3.13：此前取第一条，账本里有多个报价期时可能是旧价）
+    price = max((f for (k, _p), fs in ledger._facts.items() if k == "last_price"      # noqa: SLF001
+                 for f in fs if f.as_of <= as_of), key=lambda f: f.as_of, default=None)
     return dict(quote=dict(source="ir-agent 账本（FMP → Tiingo）",
                            price=float(price.value) if price is not None else float(rows[-1]["close"])),
                 px=close_frame(rows, "adjClose"), mkt=mkt.sort_index(),

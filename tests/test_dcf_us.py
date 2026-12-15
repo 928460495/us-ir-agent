@@ -278,3 +278,61 @@ def test_新闻稿快照读不到时不传也不抛(tmp_path, monkeypatch):
     D_, C_, _, _ = _engine_mods()
     dcf._calibrate_us(D_, C_, "AAPL", AS_OF, led, 5, ctx)
     assert seen.get("press_release_html") is None
+
+
+# ── 2026-12-15 审查 3.13：market_inputs 的异常路径与最新报价 ──
+from ir_agent import dcf_data_us as M  # noqa: E402
+from ir_agent.ledger import Fact, Method  # noqa: E402
+
+
+class _Store:
+    def save(self, **kw):
+        return "sid"
+
+
+def _mi_env(monkeypatch, rows=None, exc=None):
+    import requests
+
+    from ir_agent.sources import fred
+    monkeypatch.setenv("TIINGO_API_KEY", "x")
+
+    class R:
+        status_code = 200
+
+        def json(self):
+            return rows
+
+    def get(*a, **k):
+        if exc:
+            raise exc
+        return R()
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(fred, "history", lambda *a, **k: [(date(2026, 1, 2), 5000)])
+
+
+def test_market_inputs网络异常_报行情不可用(monkeypatch):
+    import requests
+
+    from ir_agent.sources.us_quotes import QuoteUnavailable
+    _mi_env(monkeypatch, exc=requests.ConnectionError("boom apikey=SECRET"))
+    with pytest.raises(QuoteUnavailable) as e:
+        M.market_inputs("AAPL", date(2026, 3, 1), _Store(), FactLedger())
+    assert "SECRET" not in str(e.value)
+
+
+def test_market_inputs空行情_报行情不可用(monkeypatch):
+    from ir_agent.sources.us_quotes import QuoteUnavailable
+    _mi_env(monkeypatch, rows=[])
+    with pytest.raises(QuoteUnavailable):
+        M.market_inputs("AAPL", date(2026, 3, 1), _Store(), FactLedger())
+
+
+def test_market_inputs取最新报价(monkeypatch):
+    rows = [{"date": "2026-01-02T00:00:00.000Z", "close": 10, "adjClose": 10, "splitFactor": 1}]
+    _mi_env(monkeypatch, rows=rows)
+    led = FactLedger()
+    for d, v in ((date(2026, 2, 1), "100"), (date(2026, 2, 20), "120"), (date(2026, 3, 5), "999")):
+        led.put(Fact(key="last_price", value=D(v), unit="美元", period=d.isoformat(), as_of=d,
+                     source_id="q", method=Method.REPORTED))
+    got = M.market_inputs("AAPL", date(2026, 3, 1), _Store(), led)
+    assert got["quote"]["price"] == 120.0
