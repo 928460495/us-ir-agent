@@ -180,10 +180,16 @@ def test_A股宏观提示词分组不变():
     assert "汇率" not in MacroSnapshot([f], as_of=date(2026, 10, 25)).for_prompt()
 
 
-def test_分析时点是今天时取当前有效版本_不用FRED时区里还没到的日期(fake_fred, store):
+def test_分析时点是今天时取当前有效版本_不用FRED时区里还没到的日期(fake_fred, store, monkeypatch):
     # 联网发现：本机日期跑在美国前面时，realtime_end=今天 会被 FRED 拒绝（HTTP 400）
     from datetime import timedelta
-    today = date.today()
+
+    class _FixedDate(date):          # 固定「今天」（审查 3.20）：跨零点跑不再偶发失败
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 15)
+    monkeypatch.setattr(fred, "date", _FixedDate)
+    today = _FixedDate.today()
     fs = fred.fetch_series_asof("DGS10", today, store)
     assert fake_fred[-1]["realtime_end"] == "9999-12-31"
     assert any(f.key == "rate.ust_10y" for f in fs)

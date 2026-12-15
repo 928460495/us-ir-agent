@@ -19,6 +19,18 @@ from ir_agent.sources.usaspending import fetch_contracts
 # 过几天就让整组测试失败（2026-11-20 实测 14 个）。
 AS_OF = date.today()
 _D = AS_OF.isoformat()
+
+
+class _FixedDate(date):
+    """模块里的「今天」固定为 AS_OF（审查 3.20）：跨零点跑时被测代码与本文件取的不是同一天。"""
+    @classmethod
+    def today(cls):
+        return cls(AS_OF.year, AS_OF.month, AS_OF.day)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_today(monkeypatch):
+    monkeypatch.setattr(usaspending, "date", _FixedDate)
 _Y1 = (AS_OF - timedelta(days=365)).isoformat()
 
 
