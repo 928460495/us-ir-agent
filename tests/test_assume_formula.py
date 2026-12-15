@@ -521,8 +521,9 @@ def _adbe_y1():
 def test_阶段4首年说明先重填基期_ADBE1214():
     from ir_agent import full
     a, led = _adbe_y1()
-    note = full._year1_note(a, led, AS_OF, {"fy_rev": 26000, "fy_cogs": 2800, "base_rev": 23514})
-    assert "-100" not in note and "−100" not in note
+    # 锚定值取首年拆解本身（26446 / 23514、成本 2955）：重填后拆解与锚定吻合 → 说明为空串（spec 验收）
+    note = full._year1_note(a, led, AS_OF, {"fy_rev": 26446, "fy_cogs": 2955, "base_rev": 23514})
+    assert note == ""
     assert a.base_values["体验"].value == 5864
 
 
@@ -572,3 +573,8 @@ def test_第0年对账单位按账本营收事实_M5():
     a.code = "600519"
     f = _check(a, 1, LEVEL, ledger=led)
     assert any("水平模式第 0 年合成营收" in x and "百万美元" in x for x in f.blocking)
+
+
+@pytest.mark.parametrize("unit", ["元/吨", "美元/桶", "港元", "人民币", "RMB"])
+def test_比率不填单价与其他币种因子_终审I1(unit):
+    assert "商业占比" not in _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "0.85", "ratio")])
