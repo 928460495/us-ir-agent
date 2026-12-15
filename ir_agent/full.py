@@ -29,7 +29,6 @@ from ir_agent.research import (
     ASSUMPTIONS_ROUNDS_MD,
     ResearchOutcome,
     Stage,
-    assumption_template,
     next_actions,
 )
 from ir_agent.revision import RevisionFailed, revise_in_loop
@@ -4222,8 +4221,6 @@ def _anchor_banner(cal: dict, labels: list[str], rebased: bool = False, us: bool
         return ""
     g1, m1 = dcf.anchored_year1(fy_rev=float(it["fy_rev"]), fy_cogs=float(it["fy_cogs"]),
                                 base_rev=float(base_rev))
-    k = int(it.get("k") or 0)
-    qs = "Q1" + (f"–Q{k}" if k > 1 else "")
     sheet, base = _workbook_words(us)
     rebase_note = (
         f"**第 2 年起毛利率的加法链基期也已从{base}改为锚定后的首年"
@@ -4552,7 +4549,6 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
                        "基期 + 累计 pp」手算复现待核实清单上的毛利率")
 
     md = state.get("md") or {}
-    pr = state.get("pr") or {}
     # state.json 里那份清单是第一阶段渲染的；本阶段刚重建了研报语料库、
     # 又读回了开放网络文档与公司公告（后者是 `Tier.COMPANY`，直接改变分级
     # 构成），篇数与分级构成要按**现在**的语料库重算，
