@@ -82,8 +82,8 @@ class TestNumberMarks:
         assert c.missing_numbers() == ["7628"]
 
     def test_中文数字回退(self):
-        a = [_opened("1", "已完成年内第五轮提价")]
-        assert number_marks("第5轮", a)[0].found_in == ("1",)
+        a = [_opened("1", "已完成年内五轮提价")]          # 2026-12-18：「第N轮」序数已豁免，例子去掉「第」
+        assert number_marks("5轮", a)[0].found_in == ("1",)
 
     def test_中文数字不误中更大的数(self):
         assert number_marks("5家", [_opened("1", "共五十家")])[0].found_in == ()
@@ -100,7 +100,7 @@ class TestNumberMarks:
         """NVDA-1203b：结论写「$1,099」被拆成 1 和 099，099 报「找不到」—— 两侧须同样去千分位。"""
         a = [_opened("1", "S26 Plus rises 10% to $1,099")]
         got = {m.number: m.found_in for m in number_marks("S26 Plus 涨 10%（$1,099）", a)}
-        assert got == {"26": ("1",), "10": ("1",), "1099": ("1",)}
+        assert got == {"10": ("1",), "1099": ("1",)}       # 2026-12-18：S26 是型号，已豁免
 
     def test_逗号分隔的列举不当千分位(self):
         a = [_opened("1", "第1、2季度")]
