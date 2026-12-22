@@ -13,6 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 from judge_stub import Judge  # noqa: E402
 
+from ir_agent import gaps
 from ir_agent.drivers import Decomposition, Factor, Op
 from ir_agent.gaps import FactorData, collect, identify, summary
 from ir_agent.ledger import Fact, FactLedger, Method
@@ -1153,3 +1154,38 @@ def test_NEWSWIRE语料不产生研报测算命中():
     sell = Corpus(as_of=AS_OF)
     sell.add(_doc("我们测算行业稼动率将于下半年回升。", tier=Tier.SELLSIDE))
     assert G._match_report(sell, "稼动率") is not None          # 对照：闸门没把合格来源一并挡掉
+
+
+class TestRefill:
+    """采集用便宜模型时，联网后仍缺的因子由强模型重采一次（spec 2026-12-22 §6）。"""
+
+    def _go(self, monkeypatch, weak, strong):
+        monkeypatch.setattr(_CC, "fetch", _pages(TestExternalConclusions.PAGES))
+        d = Decomposition(target="revenue_growth", op=Op.MULTIPLY,
+                          factors=[Factor(key="capacity", label="名义产能", unit="变化率", source_hint="")])
+        return collect(weak, [d], FactLedger(), Corpus(as_of=AS_OF), "电子/元件", AS_OF, judge=Judge(),
+                       fallback=strong)["capacity"]
+
+    def test_因子MISSING由fallback重采(self, monkeypatch):
+        strong = _Client(_REPLY)
+        fd = self._go(monkeypatch, _Client(""), strong)
+        assert fd.status == gaps.EXTERNAL and gaps.REFILLED in fd.note and "Sonnet 补采" in fd.note
+        assert "名义产能" in strong.prompts[0]
+
+    def test_补采仍没有_保留原结果(self, monkeypatch):
+        fd = self._go(monkeypatch, _Client(""), _Client(""))
+        assert fd.status == gaps.MISSING and gaps.REFILLED not in fd.note
+
+    def test_采到了就不补采(self, monkeypatch):
+        fd = self._go(monkeypatch, _Client(_REPLY), _ExplodingClient())
+        assert fd.status == gaps.EXTERNAL and gaps.REFILLED not in fd.note
+
+    def test_补采的结果进检查点(self, monkeypatch):
+        monkeypatch.setattr(_CC, "fetch", _pages(TestExternalConclusions.PAGES))
+        put = []
+        cache = type("C", (), {"get": lambda *a: None, "put": lambda self, f, got, docs, prompt: put.append((got, docs))})()
+        d = Decomposition(target="revenue_growth", op=Op.MULTIPLY,
+                          factors=[Factor(key="capacity", label="名义产能", unit="变化率", source_hint="")])
+        collect(_Client(""), [d], FactLedger(), Corpus(as_of=AS_OF), "电子/元件", AS_OF, judge=Judge(),
+                fallback=_Client(_REPLY), web_cache=cache)
+        assert len(put) == 1 and put[0][0].status == gaps.EXTERNAL and len(put[0][1]) == 2
