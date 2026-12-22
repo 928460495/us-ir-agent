@@ -159,3 +159,11 @@ def test_预测十年时历史仍只取五年(monkeypatch):
     with pytest.raises(RuntimeError):
         C.calibrate("PLTR", 10, meta={"ticker": "PLTR", "cik": "1"}, facts={})
     assert seen["hist"] == C.HIST_YEARS == 5
+
+
+def test_永续增长率不是2点5时_敏感性表中心格仍等于基准(tmp_path):
+    """美债低于 2.5% 时永续增长率跟着降；列写死会让中心格对不上基准（A 股格力实算暴露，2026-12-22）。"""
+    cal = cal10()
+    cal["dcf"]["g"] = 0.0152
+    fails, _ = V.verify(_build(tmp_path, cal), quiet=True)
+    assert fails == []

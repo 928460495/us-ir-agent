@@ -1280,9 +1280,8 @@ def _dcf_sheet(wb, cal, path):
                "过渡期增速按基准 g —— 过渡期跟着 g 变的完整重算见下方引擎各表）")
     SHROW = r
     w.cell(r, 1, "WACC \\ g").font = F_COL; w.cell(r, 1).fill = P_B
-    GS = [.015, .020, .025, .030, .035]
-    for i, gg in enumerate(GS):
-        cc = w.cell(r, 2 + i, gg); cc.font = F_COL; cc.fill = P_B; cc.number_format = PCT2
+    for i, off in enumerate((-.01, -.005, 0.0, .005, .01)):      # 中间档 = 生效 g（公式引用；美债低于 2.5% 时 g 跟着降）
+        cc = w.cell(r, 2 + i, f"=$B${GTr}+{off}"); cc.font = F_COL; cc.fill = P_B; cc.number_format = PCT2
     r += 1
     for off in (-0.02, -0.01, 0.0, 0.01, 0.02):
         cc = w.cell(r, 1, f"=$B${WCr}+{off}"); cc.font = F_COL; cc.fill = P_H; cc.number_format = PCT2
