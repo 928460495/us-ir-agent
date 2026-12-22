@@ -33,7 +33,7 @@ def test_美股宏观取FRED不取中国宏观(monkeypatch):
 
 
 def test_A股宏观路径不变(monkeypatch):
-    monkeypatch.setattr(macro, "fetch_macro", lambda: [_f("macro.cpi_yoy", "2025-09", "0.01")])
+    monkeypatch.setattr(macro, "fetch_macro", lambda: ([_f("macro.cpi_yoy", "2025-09", "0.01")], []))
     monkeypatch.setattr(fred, "fetch_us_macro", lambda *a: (_ for _ in ()).throw(AssertionError("FRED")))
     human, _, _ = full._load_macro(_run("600183"), AS_OF)
     assert "CPI" in human
