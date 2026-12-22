@@ -91,3 +91,8 @@ def test_美股估值结论写美元与us_dcf():
                                             wacc=D("0.09"), terminal_share=D("0.6")), "x", "600183")
     assert "元" in cn and "美元" not in cn
     assert full._engine_name("AAPL") == "us-dcf" and full._engine_name("600183") == "ashare-dcf"
+
+
+def test_美股不做自身历史分位_也不联网():
+    from ir_agent import full
+    assert full._history_valuation("NVDA", None, date(2026, 12, 22)) == (None, [])
