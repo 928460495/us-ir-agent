@@ -82,6 +82,21 @@ def reconcile(frames: dict, ledger: FactLedger, as_of: date, fye: str) -> list[s
     return out
 
 
+def spread_lookup(as_of: date, store):
+    """按 FRED 序列号查信用利差 → `us_rates.spread` 的 `lookup`：分析时点及之前最近一条 (小数, 日期)，落快照。
+    取不到（没有 key、网络、序列太短或过旧）给 None，由引擎走备用来源。"""
+    from ir_agent.sources import fred
+    from ir_agent.sources.macro import MacroUnavailable
+
+    def look(series_id: str):
+        try:
+            rows = fred.history(series_id, as_of - timedelta(days=14), as_of, store)
+        except MacroUnavailable:
+            return None
+        return (float(rows[-1][1]) / 100, rows[-1][0].isoformat()) if rows else None
+    return look
+
+
 def market_inputs(ticker: str, as_of: date, store, ledger: FactLedger) -> dict:
     """us-dcf 要的行情：现价（账本）、个股日线与拆股（Tiingo）、标普 500（FRED SP500）。"""
     from ir_agent.sources import fred
