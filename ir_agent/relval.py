@@ -20,6 +20,7 @@ import numpy as np
 
 from ir_agent.industry_profile import _median, _quartiles
 from ir_agent.market import money_unit
+from ir_agent.relval_ntm import BACKUP
 
 KINDS = ("pe", "pb", "ev_ebitda")
 # 美股（设计「四.3」）：PE 同时给 TTM 与 NTM（NTM 只有本司与可比有一致预期）；亏损公司加用 EV/Sales
@@ -516,6 +517,8 @@ class RelvalResult:
                 f"    {LABEL[kind]}：倍数 [[{k}_mult_lo{at}]]／[[{k}_mult_mid{at}]]／"
                 f"[[{k}_mult_hi{at}]] → 每股 [[{k}_lo{at}]]／[[{k}_mid{at}]]／[[{k}_hi{at}]]{hm}")
             names = [p.name for p in self.comps_by_kind.get(kind, [])]
+            if kind == "pe_ntm" and BACKUP in self.target.ntm_basis:
+                lines.append("      ⚠ 本司的预期每股收益取自备用来源（机构预测均值），同业用的是券商研报中位数，口径不同")
             if names:
                 how = "按驱动挑选" if self.selection.get(kind) else "市值近邻"
                 lines.append(f"      可比：{'、'.join(names)}（{how}）")
