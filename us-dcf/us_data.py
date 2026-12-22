@@ -642,19 +642,6 @@ def index_prices(symbol: str = "^GSPC", years: int = 6) -> pd.DataFrame:
     return h[["Close"]]
 
 
-def riskfree() -> tuple[float, str]:
-    """10 年期美国国债收益率（FRED DGS10，无需 key）。"""
-    try:
-        t = _get("https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10",
-                 {"User-Agent": "Mozilla/5.0"}).decode()
-        rows = [r.split(",") for r in t.strip().split("\n")[1:]]
-        rows = [r for r in rows if len(r) == 2 and r[1] not in (".", "")]
-        d, v = rows[-1]
-        return float(v) / 100, d
-    except Exception:
-        return 0.0425, "取数失败，使用常量 4.25%（请自行核对）"
-
-
 def _fill_cogs_from_fmp(inc: pd.DataFrame, ticker: str, ends: list[str], diag: dict) -> None:
     """ORCL 等公司近年不在 XBRL 单列营业成本（只有 CostsAndExpenses 合计），
     但模板以毛利率驱动，没有它就建不了模。此时从 FMP 补位，并显式记进诊断 ——
@@ -716,8 +703,9 @@ ERP_URL = "https://pages.stern.nyu.edu/~adamodar/pc/implprem/ERPbymonth.xlsx"
 ERP_FALLBACK = 0.0409      # 2026-09-01 的 ERP (T12m)，取数失败时的兜底
 
 
-def damodaran_erp(variant: str = "T12m") -> dict:
-    """抓取 Damodaran 的月度隐含股权风险溢价。
+def damodaran_erp(variant: str = "T12m", as_of: dt.date | None = None) -> dict:
+    """抓取 Damodaran 的月度隐含股权风险溢价：给了 `as_of` 就取不晚于它的那个月（回看历史时点时，最新月是当时
+    看不到的数），不给取最新月。`status` 为 live / constant（见 `us_rates`）。
 
     为什么用隐含 ERP 而不是 5% 的实务惯例值：隐含 ERP 是【由市场当前价格反解出来】的
     折现率溢价。用高于它的 ERP 去给个股估值，等于在结构上保证「看什么都贵」——
@@ -741,16 +729,19 @@ def damodaran_erp(variant: str = "T12m") -> dict:
             raise ValueError(f"找不到列「{ERP_VARIANTS.get(variant)}」")
         for r in range(ws.max_row, 1, -1):        # 从最后一行往回找第一个有值的月份
             v, d = ws.cell(r, col).value, ws.cell(r, 1).value
+            if as_of is not None and str(d)[:10] > as_of.isoformat():
+                continue
             if isinstance(v, (int, float)) and 0.0 < v < 0.20 and d is not None:
                 alts = {k: ws.cell(r, hdr[lab]).value for k, lab in ERP_VARIANTS.items()
                         if lab in hdr and isinstance(ws.cell(r, hdr[lab]).value, (int, float))}
                 return dict(erp=round(float(v), 4), date=str(d)[:10], variant=variant,
                             tbond=ws.cell(r, tb).value if tb else None,
-                            alts=alts, source="Damodaran ERPbymonth.xlsx")
+                            alts=alts, source="Damodaran ERPbymonth.xlsx", status="live")
         raise ValueError("表内没有可用的 ERP 数值")
     except Exception as e:
         return dict(erp=ERP_FALLBACK, date="取数失败", variant=variant, tbond=None, alts={},
-                    source=f"⚠ 抓取失败（{type(e).__name__}），使用兜底常量 {ERP_FALLBACK:.2%}，请自行核对")
+                    source=f"⚠ 抓取失败（{type(e).__name__}），使用兜底常量 {ERP_FALLBACK:.2%}，请自行核对",
+                    status="constant")
 
 
 def _cached_bytes(name: str, fn, ttl_hours: int = 24):
@@ -1206,7 +1197,8 @@ def geo_weighted_erp(ticker: str, implied_erp: float) -> dict:
     base = implied_erp - crp["us_crp"]           # 成熟市场基准
     if not geo or not crp["by_country"]:
         return dict(erp=implied_erp, base=base, rows=[], ok=False,
-                    note=("分地域收入取不到（FMP 免费档不覆盖该标的或未配置 key）"
+                    note=(("没有设置 FMP_API_KEY，取不到分地域收入" if not os.environ.get("FMP_API_KEY") else
+                           "FMP 没有该公司的分地域收入（免费档不覆盖，或接口出错）")
                           if not geo else f"国别溢价表不可用：{crp['source']}") +
                          " —— 退回纯美国 ERP，这不等于该公司没有国别风险")
     # 「非美国」桶用全球 GDP 加权（除美国外）的 CRP 近似

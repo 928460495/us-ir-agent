@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import numpy as np, pandas as pd
 import us_data as D
+import us_rates as R_
 import valuation_lib as VL
 
 
@@ -195,12 +196,22 @@ def anchor_interim(itm: dict | None, enabled: bool = True) -> tuple[dict | None,
 HIST_YEARS = 5
 
 
+def _rate_inputs(rf: dict, sp: dict, erp: dict, geo: dict) -> list[dict]:
+    """折现率各输入的来源记录（`us_rates.item`）；用没用常量由上层据此告警。"""
+    out = [rf, sp, R_.item("股权风险溢价", erp["erp"], erp["date"] if erp["status"] == "live" else "", erp["source"],
+                           erp["status"], "" if erp["status"] == "live" else "Damodaran 月度表没取到")]
+    if not geo["ok"]:
+        out.append(R_.item("地区风险溢价", erp["erp"], "", "纯美国 ERP", "degraded", geo["note"].split(" —— ")[0]))
+    return out
+
+
 def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
               stmts: dict | None = None, quote: dict | None = None,
               px: pd.DataFrame | None = None, mkt: pd.DataFrame | None = None,
               facts: dict | None = None, shares: float | None = None,
               splits: list | None = None, meta: dict | None = None,
-              anchor: bool = True, press_release_html: str | None = None) -> dict:
+              anchor: bool = True, press_release_html: str | None = None,
+              as_of: dt.date | None = None, rf: dict | None = None, spread_lookup=None) -> dict:
     """校准。上游（ir-agent）可注入数据，注入的部分不再自行取数：
 
     - stmts：与 `D.statements` 同形状的报表（事实账本供数，分析层与估值层同源）；
@@ -209,7 +220,9 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
     - facts：us-gaap 事实（ir-agent 已落快照、按分析时点过滤过的同一份 companyfacts）；
     - shares：封面在外股数（百万股）；splits：拆股记录 [(除权日, 比例)]；
     - press_release_html：业绩 8-K（EX-99.1）原文，只在该季 10-Q 尚未申报时传入；去年同季列与
-      XBRL 对上才把那一季实际值并入首年锚定（`us_data.quarter_from_press_release`）。
+      XBRL 对上才把那一季实际值并入首年锚定（`us_data.quarter_from_press_release`）；
+    - as_of：分析时点。无风险利率、利差、ERP 只取当时看得到的，折现起点也按它算；不给即今天；
+    - rf：账本里的十年期美债 {value, date, source}；spread_lookup：按 FRED 序列号查利差（见 `us_rates`）。
 
     独立使用时仍走 yfinance → Stooq（Stooq 现为 JS 验证页，yfinance 需另装）。
     """
@@ -228,8 +241,9 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
         raise D.DataError("取不到在外股数（dei 与行情源均无），无法折算每股价值。")
     mktcap = q["price"] * shares
 
-    rf, rfd = D.riskfree()
-    erp_i = D.damodaran_erp()          # 市场隐含 ERP，每月更新
+    rf_in = R_.riskfree(as_of, rf)
+    rf = rf_in["value"]
+    erp_i = D.damodaran_erp(as_of=as_of)          # 市场隐含 ERP，每月更新
     itm, itm_skip = anchor_interim(D.interim_block(g, ends, press_release_html), enabled=anchor)   # 年报之后已披露的季度（首年锚定）
     geo = D.geo_weighted_erp(symbol, erp_i["erp"])   # 收入地域加权 ERP
     px = px if px is not None else D.prices(meta["ticker"])
@@ -362,7 +376,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
                     total_liabilities=o["tl"], sales=float(rev[last]), total_assets=o["ta"])
     zdec = VL.z_decomposition(o["ca"] - o["cl"], o["re"], _safe(inc, "经营利润", last),
                               mktcap, o["tl"], float(rev[last]), o["ta"])
-    kdinfo = VL.cost_of_debt(rf, z)
+    kdinfo = VL.cost_of_debt(rf, z, spread_fn=lambda rating: R_.spread(rating, as_of, spread_lookup))
     kd_implied = VL.implied_cost_of_debt(_safe(inc, "利息支出", last), o["std"] + o["cur"], o["ltd"])
 
     # ---------- FINC6021：可持续增长率交叉校验 ----------
@@ -376,7 +390,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
     dol = VL.dol(fc_last, _safe(inc, "经营利润", last), taxr, _safe(cfs, "折旧摊销合计", last))
 
     # ---------- 估值基准日滚动（非 12-31 财年在这里体现）----------
-    today = dt.date.today()
+    today = as_of or dt.date.today()
     fy_end = dt.date(int(last[:4]), int(last[5:7]), int(last[8:10]))
     roll = round((today - fy_end).days / 365.0, 3)
 
@@ -386,7 +400,8 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
         meta=dict(ticker=meta["ticker"], name=meta["name"], cik=meta["cik"],
                   sic=meta["sic"], sic_desc=meta["sic_desc"], fye=meta["fye"],
                   price=q["price"], shares=round(shares, 4), mktcap=round(mktcap, 1),
-                  quote_source=q["source"], asof=today.isoformat(), rf=rf, rf_date=rfd,
+                  quote_source=q["source"], asof=today.isoformat(), rf=rf, rf_date=rf_in["date"],
+                  rate_inputs=_rate_inputs(rf_in, kdinfo["spread_input"], erp_i, geo),
                   beta=beta5, beta_raw=raw5, beta_n=n5,
                   beta2=beta2, beta2_raw=raw2, beta2_n=n2,
                   nyears=nyears, last_annual=last, diag=st["diag"]),
@@ -447,7 +462,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
                                 f"{zdec.get('d_share', 0):.0%}），且实测系统性高估 1–2 个子级"
                                 "（实际 S&P：MSFT AAA、AAPL AA+、GOOGL AA+、NVDA AA）。"
                                 "已知实际评级时请直接改「信用评级」这一格。",
-                    spread=kdinfo["spread"], spread_src=kdinfo["source"],
+                    spread=kdinfo["spread"], spread_src=R_.label(kdinfo["spread_input"]),
                     kd_implied=round(kd_implied, 5) if np.isfinite(kd_implied) else None,
                     roe=round(roe, 4) if np.isfinite(roe) else None,
                     g_sustainable=round(g_sust, 4) if np.isfinite(g_sust) else None,

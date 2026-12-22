@@ -224,6 +224,13 @@ def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row):
                               f"='1b_驱动分解'!{col}{r_}").font = F_FX
 
 
+def _rf_note(meta: dict) -> str:
+    """无风险利率的来源备注；旧的校准结果没有 `rate_inputs`，照旧写法。"""
+    import us_rates
+    x = next((i for i in meta.get("rate_inputs") or [] if i["name"] == us_rates.RF_NAME), None)
+    return us_rates.label(x) if x else f"FRED DGS10，{meta.get('rf_date', '?')}"
+
+
 def _erp_note(cal: dict) -> str:
     """ERP 这一格的注释要把「为什么默认用隐含值」和「还有哪些口径」都摆出来。"""
     e = cal.get("erp_info") or {}
@@ -558,7 +565,7 @@ def build(cal: dict, path: str) -> dict:
     r += 2
 
     r = sec(r, "六、DCF 参数")
-    DP = [("无风险利率 Rf（10Y UST）", DC["rf"], PCT2, f"FRED DGS10，{M['rf_date']}"),
+    DP = [("无风险利率 Rf（10Y UST）", DC["rf"], PCT2, _rf_note(M)),
           ("股权风险溢价 ERP", DC["erp"], PCT2, _erp_note(cal)),
           ("Beta（5年对标普500回归+Blume）", DC["beta"], "0.000",
            f"原始 {M['beta_raw']}，样本 {M['beta_n']} 日｜2年窗口 {M['beta2_raw']}→{M['beta2']}（{M['beta2_n']} 日）。"

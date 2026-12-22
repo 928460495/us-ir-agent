@@ -41,6 +41,9 @@ def main() -> int:
 
     print(f"[2/4] 校准假设 …")
     print(f"      Rf {M['rf']*100:.2f}%（{M['rf_date']}）  β 5年 {M['beta_raw']}→{M['beta']} ｜ 2年 {M['beta2_raw']}→{M['beta2']}")
+    for x in M.get("rate_inputs") or []:
+        if x["status"] in ("constant", "degraded"):
+            print(f"      ⚠ {x['name']} 用的不是市场值：{x['value']:.2%}（{x['why']}）")
     print(f"      Altman Z {CO['z']} → {CO['zone']} / 合成评级 {CO['rating']}（D 项占 {CO['z_d_share']:.0%}）"
           f"  利差 {CO['spread']*100:.2f}%")
     print(f"      期初平衡 {cal['open']['_check']:.1e}   滚动年数 {cal['dcf']['roll']}")

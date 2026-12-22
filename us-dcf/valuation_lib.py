@@ -21,11 +21,7 @@
      但以现金为 plug 的三表模型会让 D/(D+E) 逐年漂移 —— 这是模型内部的一致性缺口。
 """
 from __future__ import annotations
-import urllib.request
 import numpy as np
-
-FRED = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={}"
-_UA = {"User-Agent": "Mozilla/5.0"}
 
 # ============================================================
 # 1. Altman Z-score → 合成评级 → 信用利差
@@ -35,13 +31,6 @@ _UA = {"User-Agent": "Mozilla/5.0"}
 # 是对该表最直接的还原，没有额外自由度。
 Z_BY_RATING = [("AAA", 6.20), ("AA", 4.73), ("A", 3.74), ("BBB", 2.81),
                ("BB", 2.38), ("B", 1.80), ("CCC及以下", 0.33)]
-
-# ICE BofA 期权调整利差（OAS），FRED 实时、免费、无需 key。
-# 讲义用的是 2017 年的静态曲线图；换成实时序列是同一方法的更好实现。
-SPREAD_SERIES = {"AAA": "BAMLC0A1CAAA", "AA": "BAMLC0A2CAA", "A": "BAMLC0A3CA",
-                 "BBB": "BAMLC0A4CBBB", "BB": "BAMLH0A1HYBB", "B": "BAMLH0A2HYB",
-                 "CCC及以下": "BAMLH0A3HYC"}
-
 
 def altman_z(working_capital: float, retained_earnings: float, ebit: float,
              mkt_equity: float, total_liabilities: float, sales: float,
@@ -113,35 +102,14 @@ def synthetic_rating(z: float) -> str:
     return Z_BY_RATING[-1][0]
 
 
-def _fred_latest(sid: str) -> tuple[float, str] | None:
-    try:
-        t = urllib.request.urlopen(
-            urllib.request.Request(FRED.format(sid), headers=_UA), timeout=20).read().decode()
-        rows = [r.split(",") for r in t.strip().split("\n")[1:]]
-        rows = [r for r in rows if len(r) == 2 and r[1] not in (".", "")]
-        return float(rows[-1][1]) / 100, rows[-1][0]
-    except Exception:
-        return None
+def cost_of_debt(rf: float, z: float, country_spread: float = 0.0, *, spread_fn) -> dict:
+    """kd = 无风险利率 + 国家违约利差 + 公司违约利差（讲义 p.13 的公式）。
 
-
-def credit_spread(rating: str) -> tuple[float, str]:
-    """该评级的实时信用利差。取不到则退回一张静态兜底表，并在说明里讲清楚。"""
-    sid = SPREAD_SERIES.get(rating)
-    if sid:
-        hit = _fred_latest(sid)
-        if hit:
-            return hit[0], f"ICE BofA {rating} OAS（FRED {sid}，{hit[1]}）"
-    fallback = {"AAA": .0045, "AA": .0060, "A": .0070, "BBB": .0100,
-                "BB": .0155, "B": .0275, "CCC及以下": .1050}
-    return fallback.get(rating, .0100), f"{rating} 静态兜底利差（FRED 取数失败，请自行核对）"
-
-
-def cost_of_debt(rf: float, z: float, country_spread: float = 0.0) -> dict:
-    """kd = 无风险利率 + 国家违约利差 + 公司违约利差（讲义 p.13 的公式）。"""
+    `spread_fn(评级)` 交出一条利差记录（`us_rates.spread`）；取数与退路都在那边，这里只算。"""
     rating = synthetic_rating(z)
-    sp, src = credit_spread(rating)
-    return dict(kd=round(rf + country_spread + sp, 6), rating=rating, spread=sp,
-                zone=z_zone(z), z=round(float(z), 3) if np.isfinite(z) else None, source=src)
+    sp = spread_fn(rating)
+    return dict(kd=round(rf + country_spread + sp["value"], 6), rating=rating, spread=sp["value"], spread_input=sp,
+                zone=z_zone(z), z=round(float(z), 3) if np.isfinite(z) else None, source=sp["source"])
 
 
 def implied_cost_of_debt(interest_expense: float, st_debt: float, lt_debt: float) -> float:
