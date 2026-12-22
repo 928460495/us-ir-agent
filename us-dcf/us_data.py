@@ -59,7 +59,9 @@ def _get(url: str, hdr: dict | None = None, timeout: int = 30, retries: int = 3)
     # 只报「协议 + 主机 + 路径」，去掉查询串（审查 3.14：此前 url[:80] 恰好截在 apikey= 之前，换端点就会泄露）
     u = urllib.parse.urlsplit(url)
     where = f"{u.scheme}://{u.netloc}{u.path}"
-    raise DataError(f"请求失败（重试{retries}次）：{where} → {type(last).__name__}: {str(last)[:120]}")
+    err = DataError(f"请求失败（重试{retries}次）：{where} → {type(last).__name__}: {str(last)[:120]}")
+    err.kind, err.code = type(last).__name__, getattr(last, "code", None)      # 供上层分清限流、不覆盖与断网
+    raise err
 
 
 def _json(url: str, hdr: dict | None = None, **kw):
@@ -1115,15 +1117,18 @@ def country_risk_premiums() -> dict:
 
 
 def revenue_geography(ticker: str, as_of: dt.date | None = None) -> list[dict]:
-    """FMP 的分地域收入（备用来源）：[{members, fy, date}]，新到旧；财年截止日晚于分析时点的不要。取不到为空。"""
+    """FMP 的分地域收入（备用来源）：[{members, fy, date}]，新到旧；财年截止日晚于分析时点的不要。
+    空 = 确实没有；取数出错抛 `DataError`（只写异常类型，不带网址）。"""
     key = os.environ.get("FMP_API_KEY")
     if not key:
         return []
     try:
         arr = _json(f"https://financialmodelingprep.com/stable/revenue-geographic-segmentation"
                     f"?symbol={ticker}&apikey={key}", {"User-Agent": "Mozilla/5.0"})
-    except Exception:
-        return []
+    except Exception as e:                                   # noqa: BLE001 —— 上游异常五花八门
+        code = getattr(e, "code", None)
+        raise DataError("FMP 免费档不覆盖该公司的分地域收入" if code == 402 else
+                        f"FMP 取数出错（{f'HTTP {code}' if code else getattr(e, 'kind', type(e).__name__)}）") from None
     out = []
     for row in arr if isinstance(arr, list) else []:
         d = str(row.get("date") or "")[:10]
@@ -1140,7 +1145,7 @@ def geo_weighted_erp(ticker: str, implied_erp: float, *, sec: dict | None = None
                      as_of: dt.date | None = None) -> dict:
     """收入地域加权 ERP：SEC 年报的地区表 → FMP → 纯美国 ERP（`ok=False`，上层标 ⚠）。
 
-    `sec`：上游从 10-K 取的 {tables, totals, fy, filed}；`revenue`：{财年截止日: 总营收（百万美元）}，用来核对 FMP
+    `sec`：上游从 10-K 取的 {tables, totals, fy, filed}，没取到则是 {why}；`revenue`：{财年截止日: 总营收（百万美元）}，用来核对 FMP
     的覆盖率。两个来源过同一套规则（`us_geo.pick`）：选出的地区加起来要等于总营收。"""
     import us_geo
     crp = country_risk_premiums()
@@ -1152,23 +1157,31 @@ def geo_weighted_erp(ticker: str, implied_erp: float, *, sec: dict | None = None
     if not crp["by_country"]:
         return fail(f"国别溢价表不可用：{crp['source']}")
     got, src, status, why = None, "", "live", []
-    if sec:
-        got = us_geo.pick(sec["tables"], sec["totals"], crp)
+    if sec and sec.get("tables"):
+        odd: list[str] = []
+        got = us_geo.pick(sec["tables"], sec["totals"], crp, why=odd)
         src = f"SEC 10-K {sec['fy']}，{sec['filed']} 申报"
         if got is None:
-            why.append("SEC 年报里没有加总等于总营收的地区拆分")
+            why.append(f"SEC 年报的地区拆分里 {odd[0]}" if odd else "SEC 年报里没有加总等于总营收的地区拆分")
     else:
-        why.append("没有 SEC 年报地区表")
+        why.append((sec or {}).get("why") or "没有 SEC 年报地区表")
     if got is None:
-        rows = revenue_geography(ticker, as_of)
-        for g in rows[:1]:
+        try:
+            rows, miss = revenue_geography(ticker, as_of), "FMP 没有该公司的分地域收入"
+        except DataError as e:
+            rows, miss = [], str(e)
+        if not os.environ.get("FMP_API_KEY"):
+            miss = "没有设置 FMP_API_KEY"
+        # 财年已结束而年报未申报时，FMP 最新一行还没有总营收可对，往前找第一条对得上的
+        for g in rows:
             total = next((v for d, v in (revenue or {}).items() if v and _near(d, g["date"])), None)
-            got = us_geo.pick({"geo": g["members"]}, [total], crp, min_cover=FMP_MIN_COVER) if total else None
-            src, status = f"FMP FY{g['fy']}", "backup"
+            if total:
+                got = us_geo.pick({"geo": g["members"]}, [total], crp, min_cover=FMP_MIN_COVER)
+                src, status, miss = f"FMP FY{g['fy']}", "backup", "FMP 的地区收入覆盖不到总营收的 95%"
+                break
+            miss = "FMP 的地区收入没有同一财年的总营收可核对"
         if got is None:
-            why.append("没有设置 FMP_API_KEY" if not os.environ.get("FMP_API_KEY") else
-                       "FMP 没有该公司的分地域收入" if not rows else "FMP 的地区收入覆盖不到总营收的 95%")
-            return fail("；".join(why))
+            return fail("；".join(why + [miss]))
     wsum = sum(round(r["weight"], 4) * r["crp"] for r in got["rows"])      # 与工作簿同精度，验算才对得上
     return dict(erp=round(base + wsum, 5), base=round(base, 5), rows=got["rows"], ok=True, status=status,
                 weighted_crp=round(wsum, 5), source=src, notes=got["notes"] + [got["warn"]] * bool(got["warn"]), warn=got["warn"],

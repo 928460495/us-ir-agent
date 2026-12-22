@@ -117,3 +117,36 @@ def test_负数与很多成员不崩不慢():
                                           ("ChinaIncludingHongKong", "CHINA")])
 def test_国家名归类(name, country):
     assert G.classify(name, CRP).country == country
+
+
+# ── 代码审查 2026-12-22 ──
+def test_州代码不是国家():
+    r = G.pick({"geo": {"stpr:ID": 95.0, "stpr:OR": 5.0}}, [100.0], CRP)
+    assert {x["mapped"] for x in r["rows"]} == {"UNITED STATES"}
+
+
+@pytest.mark.parametrize("name", ["NorthAmericaExcludingUS", "OtherNorthAmerica"])
+def test_北美除美国按加拿大_不按中南美(name):
+    r = G.pick({"geo": {"US": 60.0, name: 20.0, "EMEA": 20.0}}, [100.0], CRP)
+    assert next(x for x in r["rows"] if x["segment"] == name)["crp"] == CRP["by_country"]["CANADA"]
+
+
+@pytest.mark.parametrize("name,kind,to", [
+    ("UK", "country", "UNITED KINGDOM"), ("UnitedKingdomAndIreland", "country", "UNITED KINGDOM"),
+    ("LatinAmericaAndCaribbean", "region", G.LA), ("CentralAndEasternEurope", "region", G.EE),
+    ("MiddleEastAndNorthAfrica", "region", G.ME), ("SouthEastAsia", "region", G.AS)])
+def test_常见写法认得(name, kind, to):
+    a = G.classify(name, CRP)
+    assert a.kind == kind and G._rate(a, CRP)[1] == to
+
+
+def test_拆分时重叠的国家只扣一次():
+    r = G.pick({"geo": {"US": 20.0, "AsiaPacific": 80.0, "CN": 20.0, "HK": 5.0, "GreaterChina": 25.0}}, [100.0], CRP)
+    china = sum(x["weight"] for x in r["rows"] if x["mapped"] in ("CHINA", "HONG KONG"))
+    assert china == pytest.approx(0.25)
+
+
+def test_不认识的名称太多时说清原因():
+    why = []
+    assert G.pick({"geo": {"US": 60.0, "Zorgland": 40.0}}, [100.0], CRP, why=why) is None
+    assert why == ["40% 的收入所在地区名称不认识（Zorgland）"]

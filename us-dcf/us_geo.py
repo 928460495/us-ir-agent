@@ -36,16 +36,18 @@ _ALIAS = {"US": ("UNITED STATES", NA), "U S": ("UNITED STATES", NA), "USA": ("UN
           "CHINA INCLUDING HK": ("CHINA", AS), "CHINA INCLUDING HONG KONG AND MACAU": ("CHINA", AS),
           "TAIWAN PROVINCE OF CHINA": ("TAIWAN", AS), "SOUTH KOREA": ("KOREA", AS), "KOREA REPUBLIC OF": ("KOREA", AS),
           "REPUBLIC OF KOREA": ("KOREA", AS), "VIET NAM": ("VIETNAM", AS), "RUSSIA": ("RUSSIA", EE),
-          "RUSSIAN FEDERATION": ("RUSSIA", EE), "BELARUS": ("BELARUS", EE), "PUERTO RICO": ("PUERTO RICO", CB)}
+          "UK": ("UNITED KINGDOM", WE), "UK AND IRELAND": ("UNITED KINGDOM", WE),
+          "UNITED KINGDOM AND IRELAND": ("UNITED KINGDOM", WE), "RUSSIAN FEDERATION": ("RUSSIA", EE), "BELARUS": ("BELARUS", EE), "PUERTO RICO": ("PUERTO RICO", CB)}
 _NON_US = re.compile(r"(ALL )?(NON US|NON UNITED STATES|FOREIGN|INTERNATIONAL|OUTSIDE (OF )?(THE )?(US|UNITED STATES)|"
                      r"UNITED STATES EXCLUDED|COUNTRIES OUTSIDE OF UNITED STATES|INTERNATIONAL EXCLUDING US)( COUNTRIES)?")
 _REST = re.compile(r"(ALL )?OTHER( FOREIGN| INTERNATIONAL| NON US| COUNTRY| GEOGRAPHIC\w*)?( REGIONS?| AREAS?| LOCATIONS?)?|"
                    r"REST OF (THE )?WORLD|ROW")
 _REGION_WORDS = ((r"EUROPEAN UNION|(CONTINENTAL|WESTERN|NORTHERN|SOUTHERN) EUROPE", {WE}),
-                 (r"(EASTERN|CENTRAL) EUROPE", {EE}), (r"EUROPEAN|EUROPE", {WE, EE}), (r"EMEA", {WE, EE, ME, AF}),
-                 (r"MIDDLE EAST", {ME}), (r"AFRICA", {AF}), (r"ASIA PACIFIC|APAC|PACIFIC RIM|ASIA|PACIFIC", {AS, AN}),
+                 (r"(CENTRAL (AND )?)?EASTERN EUROPE|CENTRAL EUROPE", {EE}), (r"EUROPEAN|EUROPE", {WE, EE}), (r"EMEA", {WE, EE, ME, AF}),
+                 (r"MIDDLE EAST", {ME}), (r"(NORTH |NORTHERN |SUB SAHARAN )?AFRICA", {AF}),
+                 (r"((SOUTH|SOUTHEAST|SOUTHEASTERN|EAST|NORTH|NORTHEAST) )*ASIA( PACIFIC)?|APAC|PACIFIC RIM|PACIFIC", {AS, AN}),
                  (r"AUSTRALASIA|OCEANIA", {AN}), (r"NORTH AMERICA|(UNITED STATES|US) AND CANADA|US CANADA", {NA}),
-                 (r"LATIN AMERICA|SOUTH AMERICA|CENTRAL AMERICA", {LA, CB}),
+                 (r"LATIN AMERICA|SOUTH AMERICA|CENTRAL AMERICA", {LA, CB}), (r"CARIBBEAN", {CB}),
                  (r"WESTERN HEMISPHERE|AMERICAS|AMERICA", {NA, LA, CB}))
 _EXCEPT = re.compile(r" (?:EXCLUDING|EXCEPT(?: FOR)?|OUTSIDE(?: OF)?|EXCL|OTHER THAN|EX) (?:THE )?")
 # 区域 → 取哪个区域的 CRP（EMEA、欧洲按西欧，亚太按亚洲：美国公司在这些地区的收入以发达市场为主）
@@ -57,7 +59,7 @@ class Area:
     kind: str                            # country / region / nonus（非美）/ rest（其他）/ unknown
     country: str = ""
     regions: frozenset = frozenset()
-    other: bool = False                  # 「其他亚太」：区域里除已单列之外的部分
+    other: bool = False                  # 「其他亚太」：区域里除已单列之外的部分；国家则指其中一个州
     ex_us: bool = False                  # 「美洲（除美国）」
     without: tuple = field(default=())
 
@@ -82,6 +84,8 @@ def classify(name: str, crp: dict) -> Area:
 
     def country(c: str, reg: str = "") -> Area:
         return Area("country", c, frozenset({region_of.get(c) or reg or "?"}))
+    if str(name).startswith("stpr:"):                # 美国州代码：ID 是爱达荷不是印尼，CA 是加州不是加拿大
+        return Area("country", "UNITED STATES", frozenset({NA}), other=True)
     if name in _ISO:
         c = _ISO[name]
         return country(c, _ALIAS.get(c, ("", ""))[1])
@@ -114,6 +118,8 @@ def _overlap(a: Area, b: Area) -> bool:
     if a.vague or b.vague:
         return False
     if a.kind == b.kind == "country":
+        if a.other and b.other:                      # 两个不同的州
+            return False
         return a.country == b.country or {a.country, b.country} == {"CHINA", "HONG KONG"}
     if not a.regions & b.regions:
         return False
@@ -130,6 +136,8 @@ def _rate(a: Area, crp: dict) -> tuple[float, str, str]:
             return crp["by_country"][a.country], a.country, ""
         return crp["exus_crp"], f"非美国加权（{a.country}）", a.country
     if a.kind == "region":
+        if a.regions == {NA} and (a.ex_us or a.other):         # 北美除美国：以加拿大为主，与 `_split` 同口径
+            return crp["by_country"].get("CANADA", crp["exus_crp"]), "CANADA", ""
         if NA in a.regions:
             key, tag = (LA, f"{LA}（除美国）") if a.ex_us or a.other else (NA, NA)
         else:
@@ -139,8 +147,9 @@ def _rate(a: Area, crp: dict) -> tuple[float, str, str]:
     return crp["exus_crp"], "非美国加权", ""
 
 
-def select(members: dict, total: float, crp: dict, min_cover: float = 1 - PICK_TOL) -> dict | None:
-    """从可能重叠的成员里选一组：`{rows, cover, vague, unknown, notes, warn}`；凑不出总营收给 None。"""
+def select(members: dict, total: float, crp: dict, min_cover: float = 1 - PICK_TOL, why: list | None = None) -> dict | None:
+    """从可能重叠的成员里选一组：`{rows, cover, vague, unknown, notes, warn}`；凑不出总营收给 None。
+    能凑出却因不认识的名称太多而不用时，原因写进 `why`。"""
     pool = sorted((n for n, v in members.items() if v and v > 0), key=lambda n: -members[n])
     if not pool or not total or total <= 0:
         return None
@@ -163,6 +172,8 @@ def select(members: dict, total: float, crp: dict, min_cover: float = 1 - PICK_T
         if names := [n for n in chosen if area[n].kind == "unknown"]:
             notes.append(f"名称不认识、按非美国加权：{'、'.join(names)}")
     if unknown > MAX_UNKNOWN:
+        if why is not None:
+            why.append(f"{unknown:.0%} 的收入所在地区名称不认识（{'、'.join(names)}）")
         return None
     s = sum(p[1] for p in parts)
     miss = "、".join(dict.fromkeys(p[4] for p in parts if p[4]))
@@ -203,6 +214,7 @@ def _split(n, pool, chosen, val, area, crp) -> list[tuple]:
     kids = [] if a.kind != "region" or a.other else [
         c for c in pool if c not in chosen and area[c].kind == "country" and area[c].regions <= a.regions
         and not (area[c].country == "UNITED STATES" and a.ex_us) and not any(area[c].country in x for x in a.without)]
+    kids = [c for i, c in enumerate(kids) if not any(_overlap(area[c], area[k]) for k in kids[:i])]   # 大中华区已含中国、香港
     if not kids or sum(val[c] for c in kids) >= val[n] * 0.999:
         return [(n, val[n], *_rate(a, crp))]
     out = [(c, val[c], *_rate(area[c], crp)) for c in kids]
@@ -216,13 +228,13 @@ def _split(n, pool, chosen, val, area, crp) -> list[tuple]:
     return out + [(f"{n}（减已列国家）", val[n] - sum(val[c] for c in kids), rate, tag, why)]
 
 
-def pick(tables: dict, totals: list, crp: dict, min_cover: float = 1 - PICK_TOL) -> dict | None:
+def pick(tables: dict, totals: list, crp: dict, min_cover: float = 1 - PICK_TOL, why: list | None = None) -> dict | None:
     """`tables` = {"geo": {成员: 金额}, "segment": {…}}，`totals` 为总营收的各标签取值（优先级从高到低）。
 
     先看地区轴；没有、凑不出、或「其他」占比太高时看经营分部轴 —— 但分部须基本都是地名。"""
     got = {}
     for axis in ("geo", "segment"):
-        cand = [r for t in totals if (r := select(tables.get(axis) or {}, t, crp, min_cover))]
+        cand = [r for t in totals if (r := select(tables.get(axis) or {}, t, crp, min_cover, why if axis == "geo" else None))]
         cand.sort(key=lambda r: any("只单列了美国" in n for n in r["notes"]))
         if cand and not (axis == "segment" and cand[0]["unknown"] > 0.05):
             got[axis] = cand[0]

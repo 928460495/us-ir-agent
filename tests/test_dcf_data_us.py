@@ -116,4 +116,8 @@ def test_地区表取自时点前最近一份10K_不是10Q(monkeypatch):
     assert g["filed"] == "2026-02-13" and "/k26/" in seen[-1]
     assert M.geo_members(sub, "1231", None, date(2026, 1, 1))["filed"] == "2025-02-14"          # 当时新年报还没申报
     monkeypatch.setattr(edgar, "fetch_text_cached", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
-    assert M.geo_members(sub, "1231", None, date(2026, 12, 21)) is None
+    assert M.geo_members(sub, "1231", None, date(2026, 12, 21)) == {"why": "SEC 年报取数出错（OSError）"}
+    monkeypatch.setattr(edgar, "fetch_text_cached", lambda u, *a, **k: ("XML", "s"))
+    monkeypatch.setattr(X, "geo_table", lambda x, fye: None)
+    assert M.geo_members(sub, "1231", None, date(2026, 12, 21)) == {"why": "SEC 年报没有披露地区收入拆分"}
+    assert M.geo_members(sub, "1231", None, date(2024, 1, 1)) == {"why": "分析时点前没有 10-K"}

@@ -171,3 +171,13 @@ def test_地区表_最近财年_接受地区集中度维度_不收客户集中�
 
 def test_没有总营收或地区时给None():
     assert X.geo_table(_doc([], []), "0927") is None
+
+
+def test_正文里的约数不覆盖精确总营收_州代码保留前缀():
+    """同一标签同一期间可能有「19 亿」与「1,885,432,000」两条，取 decimals 更精的。"""
+    y = ("2024-09-29", "2025-09-27")
+    doc = _doc([(REV, "fy", "1885432000"), (REV, "us", "1885432000"), (REV, "fy", "1900000000")],
+               [_ctx("fy", *y), _ctx("us", *y, [(GEO, "stpr:ID")])])
+    head, tail = doc.rsplit('decimals="-6">1900000000', 1)
+    t = X.geo_table(head + 'decimals="-8">1900000000' + tail, "0927")
+    assert t["totals"] == [1885432000.0] and t["tables"] == {"geo": {"stpr:ID": 1885432000.0}}
