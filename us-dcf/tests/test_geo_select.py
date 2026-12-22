@@ -95,7 +95,7 @@ def test_不认识的名称按非美并列出_过多就不用():
 
 def test_表里没有的国家按非美并说明():
     r = G.pick({"geo": {"US": 90.0, "RU": 10.0}}, [100.0], CRP)
-    assert r["rows"][1]["crp"] == CRP["exus_crp"] and any("RUSSIA" in n for n in r["notes"])
+    assert r["rows"][1]["crp"] == CRP["exus_crp"] and "RUSSIA" in r["warn"]
 
 
 @pytest.mark.parametrize("tables,totals", [({}, [100.0]), ({"geo": {}}, [100.0]), ({"geo": {"US": 50.0, "CN": 20.0}}, []),

@@ -6,7 +6,7 @@
   live      主源取到　　backup    备用来源取到（真实市场数据，只是换了来源）
   constant  全部失败、用了写死的常量 —— **估值不能直接采用**，由上层标 ⚠
   degraded  退回较粗的口径（如地区溢价取不到，按纯美国 ERP）
-  assumption 方法设定的固定值，不是取数失败
+  clamped    取到了，但按方法的上下限截过（A 股 ERP）
 
 此前抓 FRED 网页版 CSV（fredgraph.csv）被对方拒绝后静默改用 4.25%，只在工作簿备注里写了一句（NVDA-1221）。
 现在走 FRED 官方接口（FRED_API_KEY），备用为美国财政部（官方，免 key）与 FMP；都只取分析时点看得到的数。

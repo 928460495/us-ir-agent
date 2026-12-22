@@ -1171,7 +1171,8 @@ def geo_weighted_erp(ticker: str, implied_erp: float, *, sec: dict | None = None
             return fail("；".join(why))
     wsum = sum(round(r["weight"], 4) * r["crp"] for r in got["rows"])      # 与工作簿同精度，验算才对得上
     return dict(erp=round(base + wsum, 5), base=round(base, 5), rows=got["rows"], ok=True, status=status,
-                weighted_crp=round(wsum, 5), source=src, notes=got["notes"], why="；".join(why), note=crp["source"])
+                weighted_crp=round(wsum, 5), source=src, notes=got["notes"] + [got["warn"]] * bool(got["warn"]), warn=got["warn"],
+                why="；".join(why), note=crp["source"])
 
 
 def _near(a: str, b: str, days: int = 10) -> bool:

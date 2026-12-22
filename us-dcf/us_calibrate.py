@@ -202,8 +202,9 @@ def _rate_inputs(rf: dict, sp: dict, erp: dict, geo: dict) -> list[dict]:
     out = [rf, sp, R_.item("股权风险溢价" + ("（地区加权前的基准）" if geo["ok"] else ""), erp["erp"], erp["date"] if erp["status"] == "live" else "", erp["source"],
                            erp["status"], "" if erp["status"] == "live" else "Damodaran 月度表没取到")]
     if geo["ok"]:
-        out.append(R_.item("地区加权后的风险溢价", geo["erp"], "", geo["source"], geo["status"],
-                           "；".join([geo["why"]] * (geo["status"] == "backup") + geo["notes"])))
+        out.append(dict(R_.item("地区加权后的风险溢价", geo["erp"], "", geo["source"], geo["status"],
+                                "；".join([geo["why"]] * (geo["status"] == "backup")
+                                          + [n for n in geo["notes"] if n != geo["warn"]])), warn=geo["warn"]))
     else:
         out.append(R_.item("地区风险溢价", erp["erp"], "", "纯美国 ERP", "degraded", geo["note"].split(" —— ")[0]))
     return out

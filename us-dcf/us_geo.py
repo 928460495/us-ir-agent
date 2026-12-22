@@ -124,11 +124,11 @@ def _overlap(a: Area, b: Area) -> bool:
 
 
 def _rate(a: Area, crp: dict) -> tuple[float, str, str]:
-    """(CRP, 映射到什么, 要说明的话)。"""
+    """(CRP, 映射到什么, 国别溢价表里没有的国家名)。"""
     if a.kind == "country":
         if a.country in crp["by_country"]:
             return crp["by_country"][a.country], a.country, ""
-        return crp["exus_crp"], f"非美国加权（{a.country}）", f"国别溢价表里没有 {a.country}，按非美国加权"
+        return crp["exus_crp"], f"非美国加权（{a.country}）", a.country
     if a.kind == "region":
         if NA in a.regions:
             key, tag = (LA, f"{LA}（除美国）") if a.ex_us or a.other else (NA, NA)
@@ -140,7 +140,7 @@ def _rate(a: Area, crp: dict) -> tuple[float, str, str]:
 
 
 def select(members: dict, total: float, crp: dict, min_cover: float = 1 - PICK_TOL) -> dict | None:
-    """从可能重叠的成员里选一组：`{rows, cover, vague, unknown, notes}`；凑不出总营收给 None。"""
+    """从可能重叠的成员里选一组：`{rows, cover, vague, unknown, notes, warn}`；凑不出总营收给 None。"""
     pool = sorted((n for n, v in members.items() if v and v > 0), key=lambda n: -members[n])
     if not pool or not total or total <= 0:
         return None
@@ -165,9 +165,10 @@ def select(members: dict, total: float, crp: dict, min_cover: float = 1 - PICK_T
     if unknown > MAX_UNKNOWN:
         return None
     s = sum(p[1] for p in parts)
-    notes += list(dict.fromkeys(p[4] for p in parts if p[4]))
+    miss = "、".join(dict.fromkeys(p[4] for p in parts if p[4]))
     rows = [dict(segment=n, weight=v / s, mapped=m, crp=round(c, 5)) for n, v, c, m, _ in sorted(parts, key=lambda p: -p[1])]
-    return dict(rows=rows, cover=s / total, vague=vague, unknown=unknown, notes=notes)
+    return dict(rows=rows, cover=s / total, vague=vague, unknown=unknown, notes=notes,
+                warn=f"国别溢价表里没有 {miss}，按非美国加权" if miss else "")
 
 
 def _all_or_subset(pool, val, area, total, min_cover):

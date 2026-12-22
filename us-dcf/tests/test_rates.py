@@ -180,5 +180,5 @@ def test_ERP用常量而地区加权成功时_写明是加权前的基准():
     import us_calibrate as C
     erp = dict(erp=.0409, date="取数失败", source="x", status="constant")
     names = [i["name"] for i in C._rate_inputs(R.item("无风险利率", .05, "", "", "live"), R.item("信用利差", .005, "", "", "live"), erp,
-                                                  dict(ok=True, erp=.0485, source="SEC", status="backup", why="甲", notes=["乙"]))]
+                                                  dict(ok=True, erp=.0485, source="SEC", status="backup", why="甲", notes=["乙", "丙"], warn="丙"))]
     assert names[-2:] == ["股权风险溢价（地区加权前的基准）", "地区加权后的风险溢价"]
