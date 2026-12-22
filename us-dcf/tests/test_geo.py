@@ -1,34 +1,67 @@
-"""收入地域加权 ERP。PLTR 2026-11-16 实跑：FMP 地区收入里混进「Geographic Concentration Risk」（等于营收
-合计），真实地区权重全被压半；未映射行国别 CRP 写成空，工作簿公式与 Python 的 ERP 不一致，验算器崩。不联网。"""
+"""收入地域加权 ERP 的来源顺序：SEC → FMP（过同一套规则）→ 纯美国 + 说明。选取规则见 test_geo_select。不联网。"""
+import datetime as dt
+import json
+from pathlib import Path
 
-import us_data
+import pytest
 
+import us_data as D
 
-def test_剔除集中度风险等合计项():
-    w = us_data._geo_weights({"Geographic Concentration Risk": 100.0, "UNITED STATES": 74.0,
-                              "Rest Of World": 16.0, "UNITED KINGDOM": 10.0})
-    assert set(w) == {"UNITED STATES", "Rest Of World", "UNITED KINGDOM"}
-    assert abs(w["UNITED STATES"] - 0.74) < 1e-9
-
-
-def test_金额等于其余之和的成员按合计项剔除():
-    w = us_data._geo_weights({"Worldwide": 200.0, "Americas": 120.0, "Europe": 80.0})
-    assert set(w) == {"Americas", "Europe"}
+FX = Path(__file__).parent / "fixtures"
+CO = json.loads((FX / "geo_members.json").read_text(encoding="utf-8"))
+CRP = json.loads((FX / "crp_2026.json").read_text(encoding="utf-8"))
+AS = dt.date(2026, 12, 21)
 
 
-def test_正常地区不受影响():
-    w = us_data._geo_weights({"Americas": 120.0, "Europe": 80.0, "Greater China": 60.0})
-    assert len(w) == 3 and abs(sum(w.values()) - 1) < 1e-9
+@pytest.fixture(autouse=True)
+def _crp(monkeypatch):
+    monkeypatch.setenv("FMP_API_KEY", "K")
+    monkeypatch.setattr(D, "country_risk_premiums", lambda: dict(CRP, source="test"))
+    monkeypatch.setattr(D, "_json", lambda *a, **k: [])
 
 
-def test_未映射行写入补齐用的CRP_工作簿公式与ERP一致(monkeypatch):
-    monkeypatch.setattr(us_data, "country_risk_premiums", lambda: dict(
-        us_crp=0.0023, by_country={"UNITED STATES": 0.0023, "UNITED KINGDOM": 0.0078},
-        by_region={}, exus_crp=0.021, source="test"))
-    monkeypatch.setattr(us_data, "revenue_geography", lambda t: dict(
-        fy=2025, weights={"UNITED STATES": 0.7, "UNITED KINGDOM": 0.1, "Atlantis": 0.2}))
-    g = us_data.geo_weighted_erp("X", 0.04)
-    assert all(r["crp"] is not None for r in g["rows"])
-    unm = next(r for r in g["rows"] if r["segment"] == "Atlantis")
-    assert "未映射" in unm["mapped"]
-    assert abs(g["base"] + sum(r["weight"] * r["crp"] for r in g["rows"]) - g["erp"]) < 1e-4
+def _sec(t):
+    c = CO[t]
+    return dict(tables={"geo": c["geo"], "segment": c["segment"]}, totals=c["totals"], fy=c["period"], filed=c["filed"])
+
+
+def _fmp(monkeypatch, t, date=None):
+    monkeypatch.setattr(D, "_json", lambda *a, **k: [dict(fiscalYear=2025, date=date or CO[t]["fmp_date"], data=CO[t]["fmp"])])
+
+
+def _rev(t):
+    return {CO[t]["fmp_date"]: CO[t]["totals"][0] / 1e6}
+
+
+def test_SEC能用就用SEC_写明申报日():
+    g = D.geo_weighted_erp("CAT", 0.0397, sec=_sec("CAT"), as_of=AS)
+    assert g["ok"] and g["status"] == "live" and g["erp"] == pytest.approx(0.0472, abs=2e-4)
+    assert "SEC" in g["source"] and "2026-02-13" in g["source"]
+
+
+def test_SEC选不出_退FMP(monkeypatch):
+    _fmp(monkeypatch, "XOM")
+    g = D.geo_weighted_erp("XOM", 0.0397, sec=_sec("XOM"), revenue=_rev("XOM"), as_of=AS)
+    assert g["status"] == "backup" and g["erp"] == pytest.approx(0.0487, abs=2e-4) and "SEC" in g["why"]
+
+
+@pytest.mark.parametrize("t,rev,say", [("KO", True, "覆盖不到"), ("KO", False, "覆盖不到")])
+def test_FMP覆盖不足或无从核对_退纯美国并说清(monkeypatch, t, rev, say):
+    _fmp(monkeypatch, t)
+    g = D.geo_weighted_erp(t, 0.0397, revenue=_rev(t) if rev else {}, as_of=AS)
+    assert not g["ok"] and g["erp"] == 0.0397 and say in g["note"] and "退回纯美国 ERP" in g["note"]
+
+
+def test_FMP财年截止日晚于时点的不用(monkeypatch):
+    _fmp(monkeypatch, "NVDA")
+    assert D.revenue_geography("NVDA", dt.date(2026, 1, 1)) == [] and D.revenue_geography("NVDA", AS)
+
+
+def test_没有key时说清(monkeypatch):
+    monkeypatch.delenv("FMP_API_KEY")
+    assert "没有设置 FMP_API_KEY" in D.geo_weighted_erp("X", 0.04, as_of=AS)["note"]
+
+
+def test_ERP等于行内权重乘CRP之和_与工作簿公式同精度():
+    g = D.geo_weighted_erp("ORCL", 0.0397, sec=_sec("ORCL"), as_of=AS)
+    assert g["erp"] == pytest.approx(g["base"] + sum(round(r["weight"], 4) * r["crp"] for r in g["rows"]), abs=2e-5)

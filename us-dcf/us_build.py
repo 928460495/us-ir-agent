@@ -628,7 +628,8 @@ def build(cal: dict, path: str) -> dict:
         ws.cell(r, 1, "　〔ERP 明细〕收入地域加权（Damodaran 国别风险溢价）").font = Font(bold=True, size=10)
         ws.cell(r, 6, f"口径：成熟市场基准 = 标普隐含 ERP − 美国 CRP；"
                       f"加权 ERP = 基准 + Σ(收入权重 × 国别CRP)。纯美国收入时自动还原为标普隐含 ERP。"
-                      f"分地域收入取自 FMP FY{GEO.get('fy','?')}").font = Font(size=9, color=GREY)
+                      f"分地域收入取自 {GEO.get('source') or 'FMP FY' + str(GEO.get('fy', '?'))}"
+                      + ("；" + "；".join(GEO["notes"]) if GEO.get("notes") else "")).font = Font(size=9, color=GREY)
         r += 1
         base_row = r
         ws.cell(r, 1, "　　成熟市场基准（标普隐含 ERP − 美国 CRP）").font = Font(size=10)

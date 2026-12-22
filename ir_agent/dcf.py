@@ -439,7 +439,8 @@ def _calibrate_us(D, C, code: str, as_of: date, ledger, years: int, us_ctx: dict
                           shares=float(shares.value) / 1e6, splits=mi["splits"],
                           quote=mi["quote"], px=mi["px"], mkt=mi["mkt"], as_of=as_of,
                           rf=ledger_rate(ledger, RATE_KEY[True][0], as_of, RATE_KEY[True][1]),
-                          spread_lookup=M.spread_lookup(as_of, store), **pr_kw)
+                          spread_lookup=M.spread_lookup(as_of, store),
+                          geo=M.geo_members(sub, us_ctx["fye"], store, as_of), **pr_kw)
     except DcfUnavailable:
         raise
     except Exception as e:                                   # noqa: BLE001

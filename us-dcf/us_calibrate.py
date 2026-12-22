@@ -201,7 +201,10 @@ def _rate_inputs(rf: dict, sp: dict, erp: dict, geo: dict) -> list[dict]:
     # 地区加权成功时工作簿里的 ERP 是加权后的数，这里是加权前的 —— 名称写明，免得对不上
     out = [rf, sp, R_.item("股权风险溢价" + ("（地区加权前的基准）" if geo["ok"] else ""), erp["erp"], erp["date"] if erp["status"] == "live" else "", erp["source"],
                            erp["status"], "" if erp["status"] == "live" else "Damodaran 月度表没取到")]
-    if not geo["ok"]:
+    if geo["ok"]:
+        out.append(R_.item("地区加权后的风险溢价", geo["erp"], "", geo["source"], geo["status"],
+                           "；".join([geo["why"]] * (geo["status"] == "backup") + geo["notes"])))
+    else:
         out.append(R_.item("地区风险溢价", erp["erp"], "", "纯美国 ERP", "degraded", geo["note"].split(" —— ")[0]))
     return out
 
@@ -212,7 +215,8 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
               facts: dict | None = None, shares: float | None = None,
               splits: list | None = None, meta: dict | None = None,
               anchor: bool = True, press_release_html: str | None = None,
-              as_of: dt.date | None = None, rf: dict | None = None, spread_lookup=None) -> dict:
+              as_of: dt.date | None = None, rf: dict | None = None, spread_lookup=None,
+              geo: dict | None = None) -> dict:
     """校准。上游（ir-agent）可注入数据，注入的部分不再自行取数：
 
     - stmts：与 `D.statements` 同形状的报表（事实账本供数，分析层与估值层同源）；
@@ -223,7 +227,8 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
     - press_release_html：业绩 8-K（EX-99.1）原文，只在该季 10-Q 尚未申报时传入；去年同季列与
       XBRL 对上才把那一季实际值并入首年锚定（`us_data.quarter_from_press_release`）；
     - as_of：分析时点。无风险利率、利差、ERP 只取当时看得到的，折现起点也按它算；不给即今天；
-    - rf：账本里的十年期美债 {value, date, source}；spread_lookup：按 FRED 序列号查利差（见 `us_rates`）。
+    - rf：账本里的十年期美债 {value, date, source}；spread_lookup：按 FRED 序列号查利差（见 `us_rates`）；
+    - geo：SEC 年报的地区收入表 {tables, totals, fy, filed}（见 `us_data.geo_weighted_erp`）。
 
     独立使用时仍走 yfinance → Stooq（Stooq 现为 JS 验证页，yfinance 需另装）。
     """
@@ -246,7 +251,8 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
     rf = rf_in["value"]
     erp_i = D.damodaran_erp(as_of=as_of)          # 市场隐含 ERP，每月更新
     itm, itm_skip = anchor_interim(D.interim_block(g, ends, press_release_html), enabled=anchor)   # 年报之后已披露的季度（首年锚定）
-    geo = D.geo_weighted_erp(symbol, erp_i["erp"])   # 收入地域加权 ERP
+    geo = D.geo_weighted_erp(symbol, erp_i["erp"], sec=geo, as_of=as_of,       # 收入地域加权 ERP
+                             revenue={e: _safe(inc, "营业收入", e) for e in ends})
     px = px if px is not None else D.prices(meta["ticker"])
     mkt = mkt if mkt is not None else D.index_prices()
     beta5, raw5, n5 = _beta(px, mkt, 5)
@@ -396,6 +402,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
     roll = round((today - fy_end).days / 365.0, 3)
 
     fy_lab = lambda e: f"FY{e[:4]}A"
+    g_term = min(.025, rf)            # 永续增长率不超过无风险利率（Damodaran）；与 A 股同一条规则
     proj_year = int(last[:4])
     return dict(
         meta=dict(ticker=meta["ticker"], name=meta["name"], cik=meta["cik"],
@@ -420,7 +427,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
                  cash_yield=round(min(rf, 0.045), 4),
                  mincash=round(max(o["cash"] * 0.5, float(rev[last]) * 0.03), 1),
                  sweep=round(float(rev[last]) * 0.05, 1)),
-        judg=dict(growth=_fade(g_hist[-1] if g_hist else .05, .025, nyears,
+        judg=dict(growth=_fade(g_hist[-1] if g_hist else .05, g_term, nyears,
                                fade_years if fade_years else min(nyears, 5)),
                   fade_years=int(fade_years) if fade_years else min(nyears, 5),
                   gm=[round(gm_mean, 4)] * nyears,
@@ -444,7 +451,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
                  # 21%（联邦）+ 5%（州加权）×(1 − 21%) = 24.95% ≈ 25%。
                  # 州税可在联邦税前扣除，所以不是简单相加。用 21% 会让终值 NOPAT
                  # 高估 5.06%，而终值占 EV 约 67–75%。
-                 g=.025, t_term=.25, midyear=1, roll=roll,
+                 g=g_term, t_term=.25, midyear=1, roll=roll,
                  nonop=round(o["lti"], 1), mi_mode=2,
                  rd_cap=1, rd_life=_life,
                  # 终值 ROIC 默认收敛至 WACC + 溢价、终值 Beta 向 1（spec 2026-11-16，Damodaran / 麦肯锡 RONIC）

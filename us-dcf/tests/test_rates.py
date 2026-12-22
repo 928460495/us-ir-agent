@@ -142,15 +142,6 @@ def test_ERP取不到_标常量(net):
     assert D.damodaran_erp(as_of=AS)["status"] == "constant"
 
 
-@pytest.mark.parametrize("key,say", [("", "没有设置 FMP_API_KEY"), ("K", "FMP 没有该公司的分地域收入")])
-def test_地区溢价取不到时说清原因(monkeypatch, key, say):
-    monkeypatch.setenv("FMP_API_KEY", key)
-    monkeypatch.setattr(D, "country_risk_premiums", lambda: {"us_crp": 0.002, "by_country": {"X": 1}, "by_region": {}, "source": ""})
-    monkeypatch.setattr(D, "revenue_geography", lambda t: None)
-    g = D.geo_weighted_erp("CAT", 0.04)
-    assert not g["ok"] and say in g["note"] and "退回纯美国 ERP" in g["note"]
-
-
 # ── 代码审查 2026-12-22 的修复 ──
 def test_一月初当年文件404_仍用上一年的(net):
     def f(u):
@@ -188,5 +179,6 @@ def test_上游说明的失败原因带出来(net):
 def test_ERP用常量而地区加权成功时_写明是加权前的基准():
     import us_calibrate as C
     erp = dict(erp=.0409, date="取数失败", source="x", status="constant")
-    names = [i["name"] for i in C._rate_inputs(R.item("无风险利率", .05, "", "", "live"), R.item("信用利差", .005, "", "", "live"), erp, {"ok": True})]
-    assert names[-1] == "股权风险溢价（地区加权前的基准）"
+    names = [i["name"] for i in C._rate_inputs(R.item("无风险利率", .05, "", "", "live"), R.item("信用利差", .005, "", "", "live"), erp,
+                                                  dict(ok=True, erp=.0485, source="SEC", status="backup", why="甲", notes=["乙"]))]
+    assert names[-2:] == ["股权风险溢价（地区加权前的基准）", "地区加权后的风险溢价"]

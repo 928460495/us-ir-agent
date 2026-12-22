@@ -775,7 +775,8 @@ AAPL 国际收入 57%、GOOGL 52%、MSFT 48.5%，全部按**美国** ERP 折现�
 
 纯美国收入时自动还原为标普隐含 ERP —— 与原行为无缝衔接。
 
-数据：分地域收入取自 FMP `revenue-geographic-segmentation`（**免费档可用**，
+数据：分地域收入以 **SEC 年报**为主（ir-agent 从 10-K 的 XBRL 取、注入；选取规则见 `us_geo.py`：互不重叠、加总等于总营收），
+备用 FMP `revenue-geographic-segmentation`（须覆盖总营收 95% 以上；免费档可用，
 SEC `companyfacts` 不含维度数据所以取不到分部）；国别 CRP 取自
 Damodaran `ctryprem.xlsx`（157 国，缓存 30 天）。
 

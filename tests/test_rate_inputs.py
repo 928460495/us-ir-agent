@@ -43,6 +43,12 @@ def test_文字():
     assert RI.infos([it(), CONST, ERP]) == ["折现率说明：股权风险溢价 6.00% 是固定假设（中国 A 股常规 6–8%，取下限），不是市场取数"]
 
 
+def test_地区溢价用了备用或有保留时说明_没有就不说():
+    g = it("地区加权后的风险溢价", 0.0487, "backup", "SEC 年报里没有地区拆分", "FMP FY2025")
+    assert RI.infos([g]) == ["折现率说明：地区加权后的风险溢价 4.87%（FMP FY2025）：SEC 年报里没有地区拆分"]
+    assert RI.infos([dict(g, status="live", why="")]) == []
+
+
 def test_横幅_告警在前_没有就是空串():
     b = RI.banner(RI.alerts([CONST]), RI.infos([ERP]))
     assert b.index("⚠") < b.index("ℹ") and SAY in b and b.endswith("\n\n")

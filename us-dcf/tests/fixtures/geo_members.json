@@ -1,0 +1,231 @@
+{
+ "NVDA": {
+  "period": "2026FY",
+  "filed": "2026-02-25",
+  "totals": [
+   215938000000.0
+  ],
+  "geo": {
+   "ChinaIncludingHongKong": 19677000000.0,
+   "OtherCountries": 4299000000.0,
+   "TW": 42345000000.0,
+   "US": 149617000000.0
+  },
+  "segment": {
+   "ComputeAndNetworkingSegment": 193479000000.0,
+   "GraphicsSegment": 22459000000.0
+  },
+  "fmp": {
+   "CHINA": 19677000000,
+   "Other Americas": 4299000000,
+   "TAIWAN, PROVINCE OF CHINA": 42345000000,
+   "UNITED STATES": 149617000000
+  },
+  "fmp_date": "2026-01-25"
+ },
+ "AAPL": {
+  "period": "2026FY",
+  "filed": "2026-11-03",
+  "totals": [
+   478834000000.0
+  ],
+  "geo": {
+   "CN": 82378000000.0,
+   "OtherCountries": 228710000000.0,
+   "US": 167746000000.0
+  },
+  "segment": {
+   "AmericasSegment": 198083000000.0,
+   "EuropeSegment": 127604000000.0,
+   "GreaterChinaSegment": 82378000000.0,
+   "JapanSegment": 30908000000.0,
+   "RestOfAsiaPacificSegment": 39861000000.0
+  },
+  "fmp": {
+   "Americas Segment": 198083000000,
+   "Europe Segment": 127604000000,
+   "Greater China Segment": 82378000000,
+   "Japan Segment": 30908000000,
+   "Rest of Asia Pacific Segment": 39861000000
+  },
+  "fmp_date": "2026-09-26"
+ },
+ "CAT": {
+  "period": "2025FY",
+  "filed": "2026-02-13",
+  "totals": [
+   67589000000.0
+  ],
+  "geo": {
+   "AsiaPacific": 11199000000.0,
+   "EMEA": 12793000000.0,
+   "LatinAmerica": 6988000000.0,
+   "NonUs": 34709000000.0,
+   "NorthAmerica": 36609000000.0,
+   "US": 32880000000.0
+  },
+  "segment": {
+   "AllOtherSegments": 46000000.0,
+   "ConstructionIndustries": 25060000000.0,
+   "FinancialProductsSegment": 4220000000.0,
+   "PowerEnergy": 32201000000.0,
+   "ReportableSegmentAggregationBeforeOtherOperatingSegment": 73955000000.0,
+   "ResourceIndustries": 12474000000.0
+  },
+  "fmp": null,
+  "fmp_date": null
+ },
+ "ORCL": {
+  "period": "2026FY",
+  "filed": "2026-06-22",
+  "totals": [
+   67357000000.0
+  ],
+  "geo": {
+   "Americas": 44478000000.0,
+   "AsiaPacific": 7582000000.0,
+   "DE": 1993000000.0,
+   "EMEA": 15297000000.0,
+   "GB": 2816000000.0,
+   "JP": 1870000000.0,
+   "OtherCountries": 20843000000.0,
+   "US": 39835000000.0
+  },
+  "segment": {
+   "CloudAndSoftwareBusiness": 58530000000.0,
+   "HardwareBusiness": 3084000000.0,
+   "ServicesBusiness": 5743000000.0
+  },
+  "fmp": null,
+  "fmp_date": null
+ },
+ "COST": {
+  "period": "2026FY",
+  "filed": "2026-10-07",
+  "totals": [
+   303154000000.0
+  ],
+  "geo": {},
+  "segment": {
+   "Canada": 40561000000.0,
+   "OtherInternational": 42770000000.0,
+   "UnitedStates": 219823000000.0
+  },
+  "fmp": {
+   "CANADA": 40561000000,
+   "Other International Operations": 42770000000,
+   "UNITED STATES": 219823000000
+  },
+  "fmp_date": "2026-08-30"
+ },
+ "JNJ": {
+  "period": "2025FY",
+  "filed": "2026-02-11",
+  "totals": [
+   94193000000.0
+  ],
+  "geo": {
+   "AsiaPacificAfrica": 14031000000.0,
+   "Europe": 21535000000.0,
+   "NonUs": 40441000000.0,
+   "US": 53752000000.0,
+   "WesternHemisphereExcludingUS": 4875000000.0
+  },
+  "segment": {
+   "InnovativeMedicine": 60401000000.0,
+   "MedTech": 33792000000.0
+  },
+  "fmp": {
+   "Asia-Pacific, Africa": 14031000000,
+   "Europe": 21535000000,
+   "UNITED STATES": 53752000000,
+   "Western Hemisphere, excluding U.S.": 4875000000
+  },
+  "fmp_date": "2025-12-28"
+ },
+ "XOM": {
+  "period": "2025FY",
+  "filed": "2026-02-18",
+  "totals": [
+   332238000000.0
+  ],
+  "geo": {},
+  "segment": {},
+  "fmp": {
+   "United States": 137639000000,
+   "Non-US": 186266000000
+  },
+  "fmp_date": "2025-12-31"
+ },
+ "TSLA": {
+  "period": "2025FY",
+  "filed": "2026-01-29",
+  "totals": [
+   94827000000.0
+  ],
+  "geo": {
+   "CN": 20962000000.0,
+   "OtherCountries": 26238000000.0,
+   "US": 47627000000.0
+  },
+  "segment": {
+   "AutomotiveSegment": 82056000000.0,
+   "EnergyGenerationAndStorageSegment": 12771000000.0
+  },
+  "fmp": {
+   "CHINA": 20962000000,
+   "Other Countries": 26238000000,
+   "UNITED STATES": 47627000000
+  },
+  "fmp_date": "2025-12-31"
+ },
+ "ADBE": {
+  "period": "2025FY",
+  "filed": "2026-01-15",
+  "totals": [
+   23769000000.0
+  ],
+  "geo": {
+   "Americas": 14120000000.0,
+   "AsiaPacific": 3360000000.0,
+   "EMEA": 6289000000.0,
+   "OtherAmericas": 1591000000.0,
+   "US": 12529000000.0
+  },
+  "segment": {
+   "DigitalExperience": 5864000000.0,
+   "DigitalMedia": 17649000000.0,
+   "PublishingAndAdvertising": 256000000.0
+  },
+  "fmp": {
+   "Americas": 14120000000,
+   "Asia": 3360000000,
+   "EMEA": 6289000000
+  },
+  "fmp_date": "2025-11-28"
+ },
+ "KO": {
+  "period": "2025FY",
+  "filed": "2026-02-20",
+  "totals": [
+   47941000000.0
+  ],
+  "geo": {
+   "NonUs": 28814000000.0,
+   "US": 19127000000.0
+  },
+  "segment": {
+   "A_Pacific": 5638000000.0,
+   "BottlingInvestments": 5735000000.0,
+   "EuropeMiddleEastAfrica": 11513000000.0,
+   "LatinAmericaSegment": 6334000000.0,
+   "NorthAmericaSegment": 19586000000.0
+  },
+  "fmp": {
+   "Pacific": 5638000000,
+   "Latin America": 6334000000,
+   "North America": 19586000000
+  },
+  "fmp_date": "2025-12-31"
+ }
+}

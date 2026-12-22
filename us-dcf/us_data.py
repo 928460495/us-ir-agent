@@ -1050,6 +1050,19 @@ def interim_block(g: dict, ends: list[str], press_release_html: str | None = Non
 CTRYPREM_URL = "https://pages.stern.nyu.edu/~adamodar/pc/datasets/ctryprem.xlsx"
 
 
+def _country_gdp(rows) -> dict[str, float]:
+    """「Regional Weighted Averages」表 → 国家 GDP。**只读到「Region」小计行之前**：表尾还有 China / Japan / India /
+    US 的小计行，第 2 列是 ERP 不是 GDP，一起读会把这几国的 GDP 覆盖成接近 0（亚洲 CRP 因此算成 2.47%，应为 1.49%）。"""
+    out: dict[str, float] = {}
+    for row in rows:
+        name, v = (tuple(row) + (None, None))[:2]
+        if isinstance(name, str) and name.strip() == "Region":
+            break
+        if isinstance(name, str) and isinstance(v, (int, float)):
+            out[name.strip().upper()] = float(v)
+    return out
+
+
 def country_risk_premiums() -> dict:
     """Damodaran 国别风险溢价。区域值按 GDP 加权（简单平均会被小国拉偏）。"""
     import io, collections
@@ -1070,14 +1083,7 @@ def country_risk_premiums() -> dict:
         # 区域 CRP：用 GDP 加权
         gdp = {}
         if "Regional Weighted Averages" in wb.sheetnames:
-            w2 = wb["Regional Weighted Averages"]
-            for r in range(2, w2.max_row + 1):
-                c, g_ = w2.cell(r, 1).value, w2.cell(r, 2).value
-                if isinstance(c, str):
-                    try:
-                        gdp[c.strip().upper()] = float(g_)
-                    except (TypeError, ValueError):
-                        pass
+            gdp = _country_gdp(wb["Regional Weighted Averages"].iter_rows(values_only=True))
         agg = collections.defaultdict(lambda: [0.0, 0.0])
         for c, crp in by_c.items():
             reg = reg_of.get(c) or "?"
@@ -1108,130 +1114,65 @@ def country_risk_premiums() -> dict:
                     source=f"⚠ 抓取失败（{type(e).__name__}），退回纯美国 ERP")
 
 
-# FMP 的分部名是公司自拟的，必须归一化。映射不确定时【标记为未映射】并交给使用者，
-# 绝不静默套一个数字上去。
-_GEO_COUNTRY = {
-    "UNITED STATES": "UNITED STATES", "US": "UNITED STATES", "U.S.": "UNITED STATES",
-    "USA": "UNITED STATES", "CHINA": "CHINA", "GREATER CHINA": "CHINA",
-    "TAIWAN, PROVINCE OF CHINA": "TAIWAN", "TAIWAN": "TAIWAN", "JAPAN": "JAPAN",
-    "SINGAPORE": "SINGAPORE", "GERMANY": "GERMANY", "IRELAND": "IRELAND",
-    "UNITED KINGDOM": "UNITED KINGDOM", "INDIA": "INDIA", "KOREA, REPUBLIC OF": "KOREA",
-    "CANADA": "CANADA", "MEXICO": "MEXICO", "BRAZIL": "BRAZIL",
-}
-_GEO_REGION = {
-    "EUROPE": "Western Europe", "EMEA": "Western Europe", "WESTERN EUROPE": "Western Europe",
-    "ASIA PACIFIC": "Asia", "REST OF ASIA PACIFIC": "Asia", "ASIA": "Asia",
-    "AMERICAS": "North America", "OTHER AMERICAS": "Central and South America",
-    "AMERICAS EXCLUDING UNITED STATES": "Central and South America",
-    "LATIN AMERICA": "Central and South America", "MIDDLE EAST": "Middle East",
-    "AFRICA": "Africa",
-}
-
-
-def _norm_segment(name: str) -> str:
-    s = str(name).upper().replace("SEGMENT", "").replace("&", "AND")
-    return " ".join(s.replace(",", " , ").split()).replace(" , ", ", ").strip(" ,")
-
-
-def map_segment(name: str) -> tuple[str, str | None]:
-    """分部名 → ('country'|'region'|'exus'|'unmapped', 键)。"""
-    s = _norm_segment(name)
-    if s in _GEO_COUNTRY:
-        return "country", _GEO_COUNTRY[s]
-    if s in _GEO_REGION:
-        return "region", _GEO_REGION[s]
-    if s.replace(" ", "") in ("NONUS", "NONUS.", "INTERNATIONAL", "RESTOFWORLD", "OTHERCOUNTRIES"):
-        return "exus", None
-    for k, v in _GEO_COUNTRY.items():
-        if k in s:
-            return "country", v
-    for k, v in _GEO_REGION.items():
-        if k in s:
-            return "region", v
-    return "unmapped", None
-
-
-def revenue_geography(ticker: str) -> dict | None:
-    """FMP 的分地域收入。免费档不覆盖该标的时返回 None（降级为纯美国）。"""
+def revenue_geography(ticker: str, as_of: dt.date | None = None) -> list[dict]:
+    """FMP 的分地域收入（备用来源）：[{members, fy, date}]，新到旧；财年截止日晚于分析时点的不要。取不到为空。"""
     key = os.environ.get("FMP_API_KEY")
     if not key:
-        return None
+        return []
     try:
         arr = _json(f"https://financialmodelingprep.com/stable/revenue-geographic-segmentation"
                     f"?symbol={ticker}&apikey={key}", {"User-Agent": "Mozilla/5.0"})
     except Exception:
-        return None
-    if not arr or not isinstance(arr, list):
-        return None
-    row = arr[0]
-    data = {k: float(v) for k, v in (row.get("data") or {}).items()
-            if isinstance(v, (int, float)) and v > 0}
-    weights = _geo_weights(data)
-    if not weights:
-        return None
-    return dict(fy=row.get("fiscalYear"), date=row.get("date"), weights=weights)
+        return []
+    out = []
+    for row in arr if isinstance(arr, list) else []:
+        d = str(row.get("date") or "")[:10]
+        members = {k: float(v) / MN for k, v in (row.get("data") or {}).items() if isinstance(v, (int, float))}
+        if members and d and (as_of is None or d <= as_of.isoformat()):
+            out.append(dict(members=members, fy=row.get("fiscalYear"), date=d))
+    return sorted(out, key=lambda x: x["date"], reverse=True)
 
 
-_GEO_AGGREGATE = ("CONCENTRATION", "TOTAL", "CONSOLIDATED")
+FMP_MIN_COVER = 0.95             # FMP 有漏项（KO 只覆盖 65.8%），覆盖不到这么多就不用
 
 
-def _geo_weights(data: dict) -> dict:
-    """地区收入 → 权重。先剔除不是地区的合计项：名称带 Concentration / Total / Consolidated 的，
-    以及金额约等于其余成员之和的那一项（XBRL 集中度风险轴的基准成员 = 营收合计）。PLTR 2026-11-16：
-    FMP 返回「Geographic Concentration Risk」= 营收合计，不剔除时真实地区权重全被压半。"""
-    data = {k: v for k, v in data.items() if not any(t in k.upper() for t in _GEO_AGGREGATE)}
-    tot = sum(data.values())
-    for k, v in list(data.items()):
-        rest = tot - v
-        if len(data) > 2 and rest > 0 and abs(v - rest) <= 0.01 * rest:
-            data.pop(k)
-            tot = rest
-            break
-    if tot <= 0:
-        return {}
-    return {k: v / tot for k, v in data.items()}
+def geo_weighted_erp(ticker: str, implied_erp: float, *, sec: dict | None = None, revenue: dict | None = None,
+                     as_of: dt.date | None = None) -> dict:
+    """收入地域加权 ERP：SEC 年报的地区表 → FMP → 纯美国 ERP（`ok=False`，上层标 ⚠）。
 
-
-def geo_weighted_erp(ticker: str, implied_erp: float) -> dict:
-    """收入地域加权 ERP。任何一步取不到就退回纯美国 ERP，并显式说明原因。"""
+    `sec`：上游从 10-K 取的 {tables, totals, fy, filed}；`revenue`：{财年截止日: 总营收（百万美元）}，用来核对 FMP
+    的覆盖率。两个来源过同一套规则（`us_geo.pick`）：选出的地区加起来要等于总营收。"""
+    import us_geo
     crp = country_risk_premiums()
-    geo = revenue_geography(ticker)
     base = implied_erp - crp["us_crp"]           # 成熟市场基准
-    if not geo or not crp["by_country"]:
-        return dict(erp=implied_erp, base=base, rows=[], ok=False,
-                    note=(("没有设置 FMP_API_KEY，取不到分地域收入" if not os.environ.get("FMP_API_KEY") else
-                           "FMP 没有该公司的分地域收入（免费档不覆盖，或接口出错）")
-                          if not geo else f"国别溢价表不可用：{crp['source']}") +
-                         " —— 退回纯美国 ERP，这不等于该公司没有国别风险")
-    # 「非美国」桶用全球 GDP 加权（除美国外）的 CRP 近似
-    exus = crp.get("exus_crp", 0.0)
-    rows, wsum, unmapped = [], 0.0, 0.0
-    for name, w in sorted(geo["weights"].items(), key=lambda kv: -kv[1]):
-        kind, key = map_segment(name)
-        if kind == "country":
-            c = crp["by_country"].get(key.upper())
-        elif kind == "region":
-            c = crp["by_region"].get(key)
-        elif kind == "exus":
-            c = exus
-        else:
-            c = None
-        if c is None:
-            unmapped += w
-            rows.append(dict(segment=name, weight=w, mapped="⚠ 未映射", crp=None))
-        else:
-            wsum += w * c
-            rows.append(dict(segment=name, weight=w, mapped=key or ("非美国加权" if kind == "exus" else "?"),
-                             crp=round(c, 5)))
-    if unmapped > 0:
-        # 未映射部分按已映射部分的加权 CRP 补，并把补的值写进该行 —— 工作簿 ERP 是活公式
-        # Σ(权重 × CRP)，空格按 0 算会与这里的 ERP 不一致，验算器也解析不了（PLTR 2026-11-16）
-        fill = round(wsum / max(1e-9, 1 - unmapped), 5)
-        for row_ in rows:
-            if row_["crp"] is None:
-                row_["crp"] = fill
-                row_["mapped"] = "⚠ 未映射（按已映射加权均值补）"
-        wsum += unmapped * fill
-    return dict(erp=round(base + wsum, 5), base=round(base, 5), rows=rows, ok=True,
-                unmapped=round(unmapped, 4), weighted_crp=round(wsum, 5),
-                fy=geo.get("fy"), note=crp["source"])
+
+    def fail(why: str) -> dict:
+        return dict(erp=implied_erp, base=base, rows=[], ok=False, source="",
+                    note=f"{why} —— 退回纯美国 ERP，这不等于该公司没有国别风险")
+    if not crp["by_country"]:
+        return fail(f"国别溢价表不可用：{crp['source']}")
+    got, src, status, why = None, "", "live", []
+    if sec:
+        got = us_geo.pick(sec["tables"], sec["totals"], crp)
+        src = f"SEC 10-K {sec['fy']}，{sec['filed']} 申报"
+        if got is None:
+            why.append("SEC 年报里没有加总等于总营收的地区拆分")
+    else:
+        why.append("没有 SEC 年报地区表")
+    if got is None:
+        rows = revenue_geography(ticker, as_of)
+        for g in rows[:1]:
+            total = next((v for d, v in (revenue or {}).items() if v and _near(d, g["date"])), None)
+            got = us_geo.pick({"geo": g["members"]}, [total], crp, min_cover=FMP_MIN_COVER) if total else None
+            src, status = f"FMP FY{g['fy']}", "backup"
+        if got is None:
+            why.append("没有设置 FMP_API_KEY" if not os.environ.get("FMP_API_KEY") else
+                       "FMP 没有该公司的分地域收入" if not rows else "FMP 的地区收入覆盖不到总营收的 95%")
+            return fail("；".join(why))
+    wsum = sum(round(r["weight"], 4) * r["crp"] for r in got["rows"])      # 与工作簿同精度，验算才对得上
+    return dict(erp=round(base + wsum, 5), base=round(base, 5), rows=got["rows"], ok=True, status=status,
+                weighted_crp=round(wsum, 5), source=src, notes=got["notes"], why="；".join(why), note=crp["source"])
+
+
+def _near(a: str, b: str, days: int = 10) -> bool:
+    return abs((dt.date.fromisoformat(a[:10]) - dt.date.fromisoformat(b[:10])).days) <= days

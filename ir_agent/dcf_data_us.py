@@ -82,6 +82,24 @@ def reconcile(frames: dict, ledger: FactLedger, as_of: date, fye: str) -> list[s
     return out
 
 
+def geo_members(sub: dict, fye: str, store, as_of: date) -> dict | None:
+    """分析时点前最近一份 10-K 的地区收入表 `{tables, totals, fy, filed}`，供地区加权 ERP。读的是分部收入那一步
+    已落的同一份快照，不多发请求；没有或解析不了给 None（引擎退到备用来源并说明）。"""
+    from ir_agent.sources import edgar, xbrl_instance
+
+    k = next((f for f in xbrl_instance.recent_filings(sub, as_of) if f.form == "10-K"), None)
+    if k is None:
+        return None
+    base = f"https://www.sec.gov/Archives/edgar/data/{int(sub.get('cik') or 0)}/{k.accession.replace('-', '')}/"
+    try:
+        idx, _ = edgar.fetch_json_cached(base + "index.json", "sec_filing_index", store, as_of)
+        name = xbrl_instance.instance_name(idx.get("directory", {}).get("item", []))
+        t = xbrl_instance.geo_table(edgar.fetch_text_cached(base + name, "sec_xbrl_instance", store, as_of)[0], fye)
+    except Exception:                                       # noqa: BLE001 —— 只是多一个来源，取不到就用备用
+        return None
+    return dict(t, filed=k.filed.isoformat()) if t else None
+
+
 def spread_lookup(as_of: date, store):
     """按 FRED 序列号查信用利差 → `us_rates.spread` 的 `lookup`：**早于**分析时点的最近一条 (小数, 日期)，落快照
     （当天的观测次日才公布）。取不到给 None 或抛 LookupError 说明原因，由引擎走备用来源。"""

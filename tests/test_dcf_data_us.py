@@ -102,3 +102,18 @@ def test_利差只用早于分析时点的_失败原因带出去(monkeypatch):
     monkeypatch.setattr(fred, "history", boom)
     with pytest.raises(LookupError, match="未设置 FRED_API_KEY"):
         M.spread_lookup(AS, None)("X")
+
+
+def test_地区表取自时点前最近一份10K_不是10Q(monkeypatch):
+    from ir_agent.sources import edgar, xbrl_instance as X
+    sub = {"cik": "1", "filings": {"recent": {"form": ["10-Q", "10-K", "10-K"], "filingDate": ["2026-08-01", "2026-02-13", "2025-02-14"],
+                                               "accessionNumber": ["q", "k26", "k25"], "reportDate": ["2026-06-30", "2025-12-31", "2024-12-31"]}}}
+    seen = []
+    monkeypatch.setattr(edgar, "fetch_json_cached", lambda u, *a, **k: seen.append(u) or ({"directory": {"item": [{"name": "a_htm.xml"}]}}, "i"))
+    monkeypatch.setattr(edgar, "fetch_text_cached", lambda u, *a, **k: ("XML", "s"))
+    monkeypatch.setattr(X, "geo_table", lambda x, fye: dict(tables={"geo": {"US": 1.0}}, totals=[1.0], fy="2025FY"))
+    g = M.geo_members(sub, "1231", None, date(2026, 12, 21))
+    assert g["filed"] == "2026-02-13" and "/k26/" in seen[-1]
+    assert M.geo_members(sub, "1231", None, date(2026, 1, 1))["filed"] == "2025-02-14"          # 当时新年报还没申报
+    monkeypatch.setattr(edgar, "fetch_text_cached", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
+    assert M.geo_members(sub, "1231", None, date(2026, 12, 21)) is None

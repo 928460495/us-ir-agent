@@ -142,3 +142,32 @@ def test_逐份取实例_比较期重报不记新版本_单份失败只记说明
     fs = X.load_dimensional("320193", sub, "0927", SnapshotStore(tmp_path), date(2026, 10, 26), notes)
     assert any(f.key == "seg_rev.product.IPhone" for f in fs)
     assert len(notes) == 1 and "0001-26-1" in notes[0] and "RuntimeError" in notes[0]
+
+
+# ── 地区加权 ERP 用的「成员 × 总营收」表（spec 2026-12-22-batch1） ──
+GEO, SEG = "srt:StatementGeographicalAxis", "us-gaap:StatementBusinessSegmentsAxis"
+TYPE, BENCH = "us-gaap:ConcentrationRiskByTypeAxis", "us-gaap:ConcentrationRiskByBenchmarkAxis"
+REVS = "us-gaap:Revenues"
+
+
+def _geo_doc():
+    y = ("2024-09-29", "2025-09-27")
+    conc = [(BENCH, "us-gaap:SalesRevenueNetMember"), (TYPE, "us-gaap:GeographicConcentrationRiskMember")]
+    return _doc([(REV, "fy", "100"), (REVS, "fy", "104"), (REV, "us", "60"), (REV, "apac", "40"), (REV, "us_cust", "7"),
+                 (REV, "cn", "30"), (REV, "old", "9"), (REV, "q", "1"), (REV, "cross", "2")],
+                [_ctx("fy", *y), _ctx("us", *y, [(GEO, "country:US")]), _ctx("apac", *y, [(GEO, "x:APACMember"), *conc]),
+                 _ctx("us_cust", *y, [(GEO, "country:US"), (TYPE, "us-gaap:CustomerConcentrationRiskMember")]),
+                 _ctx("cn", *y, [("srt:ConsolidationItemsAxis", "us-gaap:OperatingSegmentsMember"), (SEG, "x:ChinaSegmentMember")]),
+                 _ctx("old", "2023-10-01", "2024-09-28", [(GEO, "country:US")]),
+                 _ctx("q", "2025-06-29", "2025-09-27", [(GEO, "country:US")]),
+                 _ctx("cross", *y, [(GEO, "country:US"), ("srt:ProductOrServiceAxis", "x:PMember")])])
+
+
+def test_地区表_最近财年_接受地区集中度维度_不收客户集中度与交叉项():
+    t = X.geo_table(_geo_doc(), "0927")
+    assert t["fy"] == "2025FY" and t["totals"] == [100.0, 104.0]
+    assert t["tables"] == {"geo": {"US": 60.0, "APAC": 40.0}, "segment": {"ChinaSegment": 30.0}}
+
+
+def test_没有总营收或地区时给None():
+    assert X.geo_table(_doc([], []), "0927") is None

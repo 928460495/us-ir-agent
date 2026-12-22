@@ -100,6 +100,48 @@ def _segment_of(dims) -> tuple[str, str] | None:
     return _AXES[rest[0][0]], _local(rest[0][1])
 
 
+# 同一个地区成员可能另带这些限定，仍是该地区的合计：经营分部口径、按地区披露的集中度风险（PLTR、SHOP）
+_GEO_QUALIFIERS = {_QUALIFIER, ("us-gaap:ConcentrationRiskByTypeAxis", "us-gaap:GeographicConcentrationRiskMember"),
+                   ("us-gaap:ConcentrationRiskByBenchmarkAxis", "us-gaap:SalesRevenueNetMember"),
+                   ("us-gaap:ConcentrationRiskByBenchmarkAxis", "us-gaap:RevenueFromContractWithCustomerMember")}
+
+
+def geo_table(xml_text: str, fye_mmdd: str) -> dict | None:
+    """一份 10-K → `{fy, tables: {geo|segment: {成员: 金额}}, totals: [各标签的总营收]}`（最近一个完整财年）。
+
+    供地区加权 ERP 选地区用：总营收可能有几个标签（含不含会员费、其他收入），都给出来逐个试。没有就给 None。"""
+    root = ET.fromstring(xml_text.encode("utf-8") if isinstance(xml_text, str) else xml_text)
+    ctx = _contexts(root)
+    totals: dict[str, dict[int, float]] = {}
+    best: dict[tuple[str, str, str], tuple[tuple[int, int], float]] = {}
+    for el in root:
+        tag, c = el.tag.rsplit("}", 1)[-1], ctx.get(el.get("contextRef") or "")
+        if tag not in _REV_TAGS or c is None or c[0] is None or not (el.text or "").strip():
+            continue
+        start, end, dims = c
+        fy = fiscal_label(start, end, fye_mmdd)
+        if not fy or not fy.endswith("FY"):
+            continue
+        prio, value = _CONCEPTS[tag][0], float(el.text)
+        if not dims:
+            totals.setdefault(fy, {})[prio] = value
+            continue
+        rest = [d for d in dims if d not in _GEO_QUALIFIERS]
+        if len(rest) != 1 or _AXES.get(rest[0][0]) not in ("geo", "segment"):
+            continue
+        key, rank = (fy, _AXES[rest[0][0]], _local(rest[0][1])), (len(dims), prio)
+        if key not in best or rank < best[key][0]:
+            best[key] = (rank, value)
+    if not totals:
+        return None
+    fy = max(totals)
+    tables: dict[str, dict[str, float]] = {}
+    for (p, axis, member), (_, v) in best.items():
+        if p == fy:
+            tables.setdefault(axis, {})[member] = v
+    return dict(fy=fy, tables=tables, totals=list(dict.fromkeys(v for _, v in sorted(totals[fy].items())))) if tables else None
+
+
 def parse_instance(xml_text: str, fye_mmdd: str, source_id: str, filed: date) -> list[Fact]:
     """分部事实（seg_rev / seg_op）与「按类别加总的在外股数」（仅当没有不带维度的封面股数时）。"""
     root = ET.fromstring(xml_text.encode("utf-8") if isinstance(xml_text, str) else xml_text)

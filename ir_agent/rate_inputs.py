@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 RF = "无风险利率"
+GEO = "地区加权后的风险溢价"      # 引擎 us_calibrate._rate_inputs 用同一个名字；换了来源或有保留时说一句
 TOLERANCE = 0.0005              # 估值与账本的无风险利率相差超过 5 个基点就告警
 
 
@@ -26,7 +27,9 @@ def alerts(items: list[dict]) -> list[str]:
 
 def infos(items: list[dict]) -> list[str]:
     return [f"折现率说明：{x['name']} {x['value']:.2%} 是固定假设（{x['source']}），不是市场取数"
-            for x in items or [] if x["status"] == "assumption"]
+            for x in items or [] if x["status"] == "assumption"] + [
+            f"折现率说明：{x['name']} {x['value']:.2%}（{x['source']}）：{x['why']}"
+            for x in items or [] if x["name"] == GEO and x["why"]]
 
 
 def mismatch(items: list[dict], ledger_value: float | None) -> str:
