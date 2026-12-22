@@ -142,6 +142,18 @@ def _stub_engine(monkeypatch, diag):
     return seen
 
 
+def test_日线用了备用来源时研报说明与beta来源都写明(tmp_path, monkeypatch):
+    from ir_agent import dcf_data_us as M
+    _stub_engine(monkeypatch, {"缺失": [], "拆股": []})
+    src = "ℹ 新浪未复权价还原拆股，未含分红（Tiingo 日线 HTTP 429）"
+    monkeypatch.setattr(M, "market_inputs", lambda *a, **k: dict(quote={"source": "t", "price": 1.0}, px=None,
+                                                                 mkt=None, splits=[], px_src=src))
+    led, ctx = _ctx(tmp_path)
+    D_, C_, _, _ = _engine_mods()
+    cal, notes, _ = dcf._calibrate_us(D_, C_, "AAPL", AS_OF, led, 5, ctx)
+    assert cal["meta"]["beta_src"] == src and src in notes[0]
+
+
 def test_元数据由submissions快照注入_不直连SEC(tmp_path, monkeypatch):
     seen = _stub_engine(monkeypatch, {"缺失": [], "拆股": []})
     led, ctx = _ctx(tmp_path)
@@ -328,7 +340,7 @@ def test_market_inputs空行情_报行情不可用(monkeypatch):
 
 
 def test_market_inputs取最新报价(monkeypatch):
-    rows = [{"date": "2026-01-02T00:00:00.000Z", "close": 10, "adjClose": 10, "splitFactor": 1}]
+    rows = [{"date": "2026-02-27T00:00:00.000Z", "close": 10, "adjClose": 10, "splitFactor": 1}]
     _mi_env(monkeypatch, rows=rows)
     led = FactLedger()
     for d, v in ((date(2026, 2, 1), "100"), (date(2026, 2, 20), "120"), (date(2026, 3, 5), "999")):
@@ -342,7 +354,7 @@ def test_market_inputs日线超时仍为30秒(monkeypatch):
     """改走 us_quotes._http 后超时不能悄悄变成 20 秒（第三轮终审）：6 年日线在慢代理下需要更久。"""
     import requests
     seen = {}
-    rows = [{"date": "2026-01-02T00:00:00.000Z", "close": 10, "adjClose": 10, "splitFactor": 1}]
+    rows = [{"date": "2026-02-27T00:00:00.000Z", "close": 10, "adjClose": 10, "splitFactor": 1}]
     _mi_env(monkeypatch, rows=rows)
     monkeypatch.setattr(requests, "get", lambda *a, **k: (seen.update(timeout=k.get("timeout")),
                                                           type("R", (), {"status_code": 200, "json": lambda s: rows})())[1])

@@ -1,7 +1,8 @@
 """美股行情与市值。
 
-主源 FMP `/stable/quote`；FMP 不可用（缺 key、标的不在免费档范围）时退到 Tiingo 日终收盘价。
-两源都不可用就报错 —— 不拿缓存里的旧价顶替，谎称有价格比没有价格更危险。
+主源 FMP `/stable/quote`；FMP 不可用（缺 key、标的不在免费档范围）时退到 Tiingo 日终收盘价，再退到
+FMP 历史价、新浪日线（见 `us_daily`）。同业批量报价：Tiingo IEX，失败或将超出每月额度时整批改用腾讯。
+都不可用就报错 —— 不拿缓存里的旧价顶替，谎称有价格比没有价格更危险。
 不用 Stooq：其下载接口已改为浏览器 JS 验证页（2026-10-25 实测），程序取不到，也不应绕过。
 
 **市值 = 收盘价 × EDGAR 在外股数**（时点内可见的最新一期）。FMP 的 marketCap 只作核对，
@@ -66,7 +67,55 @@ def _http(url: str, what: str, timeout: int = TIMEOUT, **kw):
         raise QuoteUnavailable(f"{what} 网络错误 {e.__class__.__name__}") from None
     if r.status_code != 200:
         raise QuoteUnavailable(f"{what} HTTP {r.status_code}")
-    return r.json()
+    try:
+        return r.json()
+    except ValueError:                       # 200 但返回网页
+        raise QuoteUnavailable(f"{what} 返回的不是数据") from None
+
+
+# ── Tiingo 用量：免费档每月 500 个不同代码（2026-12 到 22 日已用 451） ──
+TIINGO_LIMIT, TIINGO_WARN, TIINGO_INFO = 500, 450, 400
+
+
+def _usage_path(store, day: date):
+    from pathlib import Path
+    root = getattr(store, "root", None)
+    return Path(root) / "_cache" / f"tiingo_usage_{day:%Y-%m}.json" if root else None
+
+
+def tiingo_used(store) -> set[str]:
+    """本项目本月向 Tiingo 要过的代码。首次从当月快照补齐。同一个 key 用在别处的不在内，所以会偏低。"""
+    import json
+
+    today = date.today()
+    p = _usage_path(store, today)
+    if p is None:
+        return set()
+    try:
+        return set(json.loads(p.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+    used: set[str] = set()
+    for f in p.parent.parent.glob(f"tiingo_*_{today:%Y%m}*.json"):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        used |= {t.upper() for t in str((d.get("params") or {}).get("tickers") or "").split(",") if t}
+        if "/daily/" in str(d.get("url")):
+            used.add(str(d["url"]).split("/daily/")[1].split("/")[0].upper())
+    return used
+
+
+def record_tiingo(store, tickers: Iterable[str]) -> None:
+    import json
+
+    p = _usage_path(store, date.today())
+    if p is None:
+        return
+    used = tiingo_used(store) | {normalize_ticker(t) for t in tickers}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(sorted(used)), encoding="utf-8")
 
 
 def _fmp_quote(ticker: str, store) -> Quote:
@@ -94,6 +143,7 @@ def _tiingo_close(ticker: str, store, as_of: date | None = None) -> Quote:
     if as_of is not None:
         params = {"startDate": (as_of - timedelta(days=14)).isoformat(), "endDate": as_of.isoformat()}
         kw["params"] = params
+    record_tiingo(store, [ticker])
     body = _http(url, "Tiingo 日线", **kw)
     if isinstance(body, list) and as_of is not None:
         body = [r for r in body if str(r.get("date", ""))[:10] <= as_of.isoformat()]
@@ -107,12 +157,15 @@ def _tiingo_close(ticker: str, store, as_of: date | None = None) -> Quote:
 
 
 def quote_sources(ticker: str, as_of: date, today: date | None = None):
-    """本司行情的取数顺序。分析时点早于「今天 − 1 天」时只走 Tiingo 当日收盘：FMP 只有实时报价，
-    时间戳晚于分析时点会被时点守卫整段剔除（相对估值、市值核对随之失效）。留 1 天是时区差。"""
+    """本司行情的取数顺序。分析时点早于「今天 − 1 天」时只取当日收盘（Tiingo → FMP 历史价 → 新浪）：FMP 实时报价
+    的时间戳晚于分析时点，会被时点守卫整段剔除（相对估值、市值核对随之失效）。留 1 天是时区差。"""
+    from ir_agent.sources import us_daily
+
     today = today or date.today()
     tiingo = ("tiingo", lambda t, store: _tiingo_close(t, store, as_of=as_of))
+    sina = ("sina_us", lambda t, store: us_daily.sina_close(t, store, as_of))
     if as_of < today - timedelta(days=1):
-        return [tiingo]
+        return [tiingo, ("fmp_hist", lambda t, store: us_daily.fmp_close(t, store, as_of, today)), sina]
 
     def fmp_guarded(t, store):
         # 「今天 − 1」那一天：美股开盘后 FMP 报价日已是今天、晚于分析时点 —— 算不可用，退回 Tiingo
@@ -121,20 +174,90 @@ def quote_sources(ticker: str, as_of: date, today: date | None = None):
         if q.as_of > as_of:
             raise QuoteUnavailable(f"FMP 报价日 {q.as_of} 晚于分析时点 {as_of}")
         return q
-    return [("fmp_quote", fmp_guarded), tiingo]
+    return [("fmp_quote", fmp_guarded), tiingo, sina]
+
+
+TENCENT_URL = "https://qt.gtimg.cn/q="
+TENCENT_BATCH = 60
+
+
+def _tencent_text(url: str) -> str:
+    try:
+        r = requests.get(url, timeout=TIMEOUT)
+    except requests.RequestException as e:
+        raise QuoteUnavailable(f"腾讯批量网络错误 {e.__class__.__name__}") from None
+    if r.status_code != 200:
+        raise QuoteUnavailable(f"腾讯批量 HTTP {r.status_code}")
+    r.encoding = "gbk"
+    return r.text
+
+
+def _peer_quotes_tencent(tickers: list[str], store) -> tuple[dict[str, Quote], list[str]]:
+    """腾讯美股批量报价（只有当前价；报价时间是纽约时间）。取不到的逐只留说明。"""
+    got: dict[str, Quote] = {}
+    notes: list[str] = []
+    syms = [normalize_ticker(t) for t in tickers]
+    for i in range(0, len(syms), TENCENT_BATCH):
+        chunk = syms[i:i + TENCENT_BATCH]
+        url = TENCENT_URL + ",".join("us" + t.replace("-", ".") for t in chunk)
+        try:
+            text = _tencent_text(url)
+        except QuoteUnavailable as e:
+            notes += [f"{t}：{e}" for t in chunk]
+            continue
+        sid = store.save(source="tencent_us", payload={"raw": text}, url=url, fetched_at=datetime.now())
+        rows = {}
+        for line in text.splitlines():
+            f = line.split('="', 1)[-1].split("~")
+            if len(f) > 35:
+                rows[f[2].rsplit(".", 1)[0].replace(".", "-").upper()] = f          # NVDA.OQ、BRK.B.N
+        for t in chunk:
+            f = rows.get(t)
+            try:
+                px, day = Decimal(f[3]), date.fromisoformat(f[30][:10])
+                if px <= 0 or f[35] != "USD":
+                    raise ValueError
+            except (TypeError, ValueError, ArithmeticError):
+                notes.append(f"{t}：腾讯没有有效价格（可能停牌或退市）")
+                continue
+            got[t] = Quote(price=px, as_of=day, source="tencent_us", source_id=sid)
+    return got, notes
 
 
 def fetch_peer_quotes(tickers: list[str], store) -> tuple[dict[str, Quote], list[str]]:
-    """全行业同业的价格：Tiingo IEX 批量接口，每批 IEX_BATCH 只，一次请求。
+    """全行业同业的价格：Tiingo 批量；有一批取不到、没有 key、或会让本月超过额度时，**整批**改用腾讯 ——
+    同一批里不混用两个来源。两边都不行就给取到较多的那份，缺的逐只说明。"""
+    used = tiingo_used(store)
+    after = len(used | {normalize_ticker(t) for t in tickers})
+    usage = f"Tiingo 本月已用 {len(used)} 个代码，加上本次 {after} 个（免费档每月 {TIINGO_LIMIT} 个，只统计本项目）"
+    if after > TIINGO_LIMIT:
+        got, notes = _peer_quotes_tencent(tickers, store)
+        return got, [f"⚠ {usage}，会超额，同业报价整批改用腾讯"] + notes
+    head = [f"{'⚠' if after >= TIINGO_WARN else 'ℹ'} {usage}"] if after >= TIINGO_INFO else []
+    try:
+        got, notes, failed = _peer_quotes_tiingo(tickers, store)
+    except QuoteUnavailable as e:
+        got, notes, failed = {}, [f"同业报价：{e}"], str(e)
+    if not failed:
+        return got, head + notes
+    alt, alt_notes = _peer_quotes_tencent(tickers, store)
+    if len(alt) >= len(got):
+        return alt, head + [f"ℹ 同业报价整批改用腾讯（{failed}）"] + alt_notes
+    return got, head + notes
+
+
+def _peer_quotes_tiingo(tickers: list[str], store) -> tuple[dict[str, Quote], list[str], str]:
+    """Tiingo IEX 批量接口，每批 IEX_BATCH 只，一次请求。返回 (报价, 说明, 整批失败的原因)。
 
     逐只取日线要几十上百次请求，免费档扛不住；IEX 批量收盘后的 `tngoLast` 与日线 `close`
     逐只相等（2026-10-26 实测六只）。**只有当前价** —— 回测时点由调用方按报价日剔除。
     报价日按纽约时区换算（收盘 16:00 ET 即 UTC 20:00 / 21:00，UTC 凌晨的时间戳仍属前一交易日）。
-    某批失败只影响该批，逐只留说明；缺 key 整体不可用。
     """
     key = _env("TIINGO_API_KEY")
+    record_tiingo(store, tickers)
     got: dict[str, Quote] = {}
     notes: list[str] = []
+    failed = ""
     syms = [normalize_ticker(t) for t in tickers]
     for i in range(0, len(syms), IEX_BATCH):
         chunk = syms[i:i + IEX_BATCH]
@@ -143,10 +266,12 @@ def fetch_peer_quotes(tickers: list[str], store) -> tuple[dict[str, Quote], list
             body = _http(IEX_URL, "Tiingo IEX 批量", params=params,
                          headers={"Authorization": f"Token {key}"})
         except QuoteUnavailable as e:
+            failed = str(e)
             notes += [f"{t}：{e}" for t in chunk]
             continue
         if not isinstance(body, list):
-            notes += [f"{t}：Tiingo IEX 批量返回非列表" for t in chunk]
+            failed = "Tiingo IEX 批量返回非列表"
+            notes += [f"{t}：{failed}" for t in chunk]
             continue
         sid = store.save(source="tiingo_iex_batch", payload=body, url=IEX_URL,
                          fetched_at=datetime.now(), params=params)
@@ -162,7 +287,7 @@ def fetch_peer_quotes(tickers: list[str], store) -> tuple[dict[str, Quote], list
                 continue
             day = datetime.fromisoformat(ts).astimezone(_NY).date()
             got[t] = Quote(price=Decimal(str(px)), as_of=day, source="tiingo_iex", source_id=sid)
-    return got, notes
+    return got, notes, failed
 
 
 def _peer_cache_path(store, as_of: date):

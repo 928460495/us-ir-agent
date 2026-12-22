@@ -455,6 +455,8 @@ def _calibrate_us(D, C, code: str, as_of: date, ledger, years: int, us_ctx: dict
                           rf=ledger_rate(ledger, RATE_KEY[True][0], as_of, RATE_KEY[True][1]),
                           spread_lookup=M.spread_lookup(as_of, store),
                           geo=M.geo_members(sub, us_ctx["fye"], store, as_of), **pr_kw)
+        if isinstance(cal.get("meta"), dict):
+            cal["meta"]["beta_src"] = mi.get("px_src", "")
     except DcfUnavailable:
         raise
     except Exception as e:                                   # noqa: BLE001
@@ -465,7 +467,7 @@ def _calibrate_us(D, C, code: str, as_of: date, ledger, years: int, us_ctx: dict
     swapped = [str(x) for x in diag.get("换源") or []]
     head = ("报表由同一份 companyfacts 快照供数（按分析时点过滤，与分析层同源）" if not swapped else
             "报表由同一份 companyfacts 快照供数（按分析时点过滤），但部分科目不同源：" + "；".join(swapped))
-    notes = [head + "；行情：现价取账本，日线与拆股取 Tiingo，标普 500 取 FRED"]
+    notes = [head + f"；行情：现价取账本，日线与拆股取 {mi.get('px_src') or 'Tiingo'}，标普 500 取 FRED"]
     notes += [f"引擎诊断「{k}」：" + "；".join(str(x) for x in v[:6]) + ("…" if len(v) > 6 else "")
               for k, v in diag.items() if k not in ("拆股", "换源") and v]
     notes += ["⚠ " + w for w in M.reconcile(cal["stmts"] | {"ends": cal["periods"]["annual"]},

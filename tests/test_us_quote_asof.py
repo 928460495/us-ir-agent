@@ -49,12 +49,12 @@ def test_不传分析时点时照旧取最新(tiingo, tmp_path):
     assert q.as_of == date(2026, 11, 16) and "params" not in tiingo or not tiingo.get("params")
 
 
-def test_分析时点早于今天_只走Tiingo():
+def test_分析时点早于今天_只取当日收盘():
     names = [n for n, _ in us_quotes.quote_sources("PLTR", date(2026, 11, 15), today=date(2026, 11, 17))]
-    assert names == ["tiingo"]
+    assert names == ["tiingo", "fmp_hist", "sina_us"]
 
 
 def test_分析时点是今天或昨天_照旧先FMP():
     for today in (date(2026, 11, 15), date(2026, 11, 16)):
         names = [n for n, _ in us_quotes.quote_sources("PLTR", date(2026, 11, 15), today=today)]
-        assert names == ["fmp_quote", "tiingo"]
+        assert names == ["fmp_quote", "tiingo", "sina_us"]

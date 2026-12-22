@@ -47,6 +47,12 @@ def _fake(monkeypatch, handler):
     return calls
 
 
+@pytest.fixture(autouse=True)
+def _no_tencent(monkeypatch):
+    """腾讯备用另测（test_us_price_backup）。"""
+    monkeypatch.setattr(us_quotes, "_tencent_text", lambda url: (_ for _ in ()).throw(QuoteUnavailable("腾讯批量 HTTP 500")))
+
+
 def test_批量一次取齐_收盘价与纽约报价日(monkeypatch, store):
     calls = _fake(monkeypatch, lambda ts: _R([_row("AAPL", 347.725), _row("NVDA", 210.96)]))
     got, notes = fetch_peer_quotes(["AAPL", "NVDA"], store)
@@ -68,7 +74,7 @@ def test_超过一百只分两批(monkeypatch, store):
     assert len(calls) == 2 and len(got) == 150
 
 
-def test_缺价的标的逐只说明_一批失败不拖垮其他批(monkeypatch, store):
+def test_缺价的标的逐只说明_腾讯也不行时保留取到的那批(monkeypatch, store):
     def handler(ts):
         if "t0" in ts:                                      # 请求里代码是小写
             return _R({"detail": "error"}, status=500)
@@ -81,10 +87,10 @@ def test_缺价的标的逐只说明_一批失败不拖垮其他批(monkeypatch,
     assert any(n.startswith("T151：") and "价格" in n for n in notes)
 
 
-def test_缺key时整体不可用(monkeypatch, store):
+def test_缺key且腾讯也不行时说明原因(monkeypatch, store):
     monkeypatch.delenv("TIINGO_API_KEY", raising=False)
-    with pytest.raises(QuoteUnavailable, match="TIINGO_API_KEY"):
-        fetch_peer_quotes(["AAPL"], store)
+    got, notes = fetch_peer_quotes(["AAPL"], store)
+    assert got == {} and any("TIINGO_API_KEY" in n for n in notes)
 
 
 def test_快照不含key(monkeypatch, tmp_path):

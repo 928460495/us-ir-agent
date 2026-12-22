@@ -84,7 +84,7 @@ def test_FMP报价解析与快照不带key(monkeypatch, tmp_path):
     monkeypatch.setattr(us_quotes.requests, "get", lambda url, params=None, headers=None, timeout=None: R(body))
     q = us_quotes._fmp_quote("AAPL", SnapshotStore(tmp_path))
     assert q.price == D("262.24") and q.market_cap == D("3891000000000") and q.as_of == date(2025, 10, 23)
-    assert all("fmpsecret" not in p.read_text(encoding="utf-8") for p in tmp_path.iterdir())
+    assert all("fmpsecret" not in p.read_text(encoding="utf-8") for p in tmp_path.rglob("*.json"))
 
 
 def test_FMP报价402记为不可用(monkeypatch, store):
@@ -106,7 +106,7 @@ def test_Tiingo取最新收盘价且key不进URL(monkeypatch, tmp_path):
     assert q.price == D("391.2") and q.as_of == date(2026, 10, 23) and q.source == "tiingo"
     assert "tiingosecret" not in seen[0][0] and "brk-b" in seen[0][0]
     assert seen[0][2]["Authorization"] == "Token tiingosecret"
-    assert all("tiingosecret" not in p.read_text(encoding="utf-8") for p in tmp_path.iterdir())
+    assert all("tiingosecret" not in p.read_text(encoding="utf-8") for p in tmp_path.rglob("*.json"))
 
 
 def test_缺Tiingo_key时不可用(monkeypatch, store):

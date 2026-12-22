@@ -6,13 +6,13 @@ A 股（`dcf_data.to_frames`）把账本铺成 ashare-dcf 的报表。美股不�
 
 做法：pipeline 已落快照的**同一份 companyfacts**，按分析时点过滤掉之后才申报的条目，交给 us-dcf
 自己抽取；再把报表与账本的核心科目逐年对账，差异进告警（两层选标签的规则不同，可能有出入）。
-行情也由 ir-agent 供给：现价取账本（FMP → Tiingo），日线取 Tiingo，标普 500 取 FRED。
+行情也由 ir-agent 供给：现价取账本，日线取 Tiingo（备用见 `us_daily`），标普 500 取 FRED。
 """
 
 from __future__ import annotations
 
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -116,28 +116,20 @@ def spread_lookup(as_of: date, store):
 
 
 def market_inputs(ticker: str, as_of: date, store, ledger: FactLedger) -> dict:
-    """us-dcf 要的行情：现价（账本）、个股日线与拆股（Tiingo）、标普 500（FRED SP500）。"""
-    from ir_agent.sources import fred
-    from ir_agent.sources.edgar import normalize_ticker
-    from ir_agent.sources.us_quotes import TIINGO_URL, QuoteUnavailable, _env, _http
+    """us-dcf 要的行情：现价（账本）、个股日线与拆股（Tiingo，不可用时见 `us_daily`）、标普 500（FRED SP500）。
+    都取不到时报行情不可用；异常文本可能带 key，不透传。"""
+    from ir_agent.sources import fred, us_daily
+    from ir_agent.sources.us_quotes import QuoteUnavailable
 
-    start = (as_of - timedelta(days=366 * 6)).isoformat()
-    t = normalize_ticker(ticker).lower()
-    # 网络异常、非 200 一律报行情不可用（审查 3.13：此前 RequestException 原样抛出）；异常文本可能带 key，不透传
-    rows = _http(TIINGO_URL.format(ticker=t), "Tiingo 日线",
-                 params={"startDate": start, "endDate": as_of.isoformat()},
-                 headers={"Authorization": f"Token {_env('TIINGO_API_KEY')}"},
-                 timeout=30)                # 6 年日线，慢代理下比报价慢：沿用原来的 30 秒
-    if not isinstance(rows, list) or not rows:
-        raise QuoteUnavailable(f"Tiingo 日线为空（{t}）")
-    store.save(source="tiingo_daily_history", payload=rows, url=TIINGO_URL.format(ticker=t),
-               fetched_at=datetime.now(), params={"startDate": start, "endDate": as_of.isoformat()})
+    rows, label = us_daily.history(ticker, as_of - timedelta(days=366 * 6), as_of, store)
     sp = fred.history("SP500", as_of - timedelta(days=366 * 6), as_of, store)
     mkt = pd.DataFrame({"Close": [float(v) for _, v in sp]}, index=pd.to_datetime([d for d, _ in sp]))
     # 研究时点前**最新**一条报价（审查 3.13：此前取第一条，账本里有多个报价期时可能是旧价）
     price = max((f for (k, _p), fs in ledger._facts.items() if k == "last_price"      # noqa: SLF001
                  for f in fs if f.as_of <= as_of), key=lambda f: f.as_of, default=None)
-    return dict(quote=dict(source="ir-agent 账本（FMP → Tiingo）",
-                           price=float(price.value) if price is not None else float(rows[-1]["close"])),
+    last = price.value if price is not None else rows[-1].get("close")
+    if last is None:                       # FMP 的日线只有复权价，不能当现价
+        raise QuoteUnavailable("账本里没有分析时点的现价")
+    return dict(quote=dict(source="ir-agent 账本（FMP → Tiingo → 新浪）", price=float(last)), px_src=label,
                 px=close_frame(rows, "adjClose"), mkt=mkt.sort_index(),
                 splits=splits_from_tiingo(rows))
