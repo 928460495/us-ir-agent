@@ -43,7 +43,7 @@ _DAMODARAN_ROW = {"AAA": "Aaa/AAA", "AA": "Aa2/AA", "A": "A2/A", "BBB": "Baa2/BB
                   "CCC及以下": "Caa/CCC"}
 
 
-class _Miss(Exception):
+class _Miss(LookupError):
     """这个来源没给出能用的数（文字进 `why`，不得带网址查询串或 key）。"""
 
 
@@ -89,9 +89,15 @@ def fred_latest(series_id: str, as_of: dt.date) -> tuple[float, str]:
 
 def _treasury(as_of: dt.date) -> tuple[float, str]:
     last, rows = as_of - dt.timedelta(days=1), []
-    for y in dict.fromkeys((last.year, (last - dt.timedelta(days=MAX_AGE)).year)):       # 一月初当年文件还是空的
-        for r in csv.DictReader(io.StringIO(D._get(TREASURY.format(y=y), _UA, timeout=20).decode())):
-            rows.append((dt.datetime.strptime(r["Date"], "%m/%d/%Y").date(), _num(r.get("10 Yr"))))
+    err = None
+    for y in dict.fromkeys((last.year, (last - dt.timedelta(days=MAX_AGE)).year)):
+        try:                             # 一月初当年文件可能是空的或 404：一年取不到不能丢掉另一年
+            for r in csv.DictReader(io.StringIO(D._get(TREASURY.format(y=y), _UA, timeout=20).decode())):
+                rows.append((dt.datetime.strptime(r["Date"], "%m/%d/%Y").date(), _num(r.get("10 Yr"))))
+        except Exception as e:                              # noqa: BLE001
+            err = e
+    if not rows and err is not None:
+        raise err
     return _latest(rows, last)
 
 
@@ -102,13 +108,31 @@ def _fmp(as_of: dt.date) -> tuple[float, str]:
     return _latest([(dt.date.fromisoformat(str(r["date"])[:10]), _num(r.get("year10"))) for r in rows], last)
 
 
-def _damodaran_spread(rating: str) -> tuple[float, str]:
-    raw = D._cached_bytes("damodaran_ratings.html", lambda: D._get(RATINGS, _UA), ttl_hours=24 * 30)
-    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw.decode("utf-8", "replace")))
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+           "November", "December")
+
+
+def _ratings_text(raw: bytes) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>|&nbsp;", " ", raw.decode("utf-8", "replace")))
+
+
+def _damodaran_spread(rating: str, as_of: dt.date) -> tuple[float, str]:
+    def load() -> bytes:
+        raw = D._get(RATINGS, _UA)
+        if _DAMODARAN_ROW["AAA"] not in _ratings_text(raw):      # 先验内容再落缓存：错误页不能占住 30 天
+            raise _Miss("返回的不是评级表")
+        return raw
+    text = _ratings_text(D._cached_bytes("damodaran_ratings.html", load, ttl_hours=24 * 30))
+    when = re.search(r"as of\s+(" + "|".join(_MONTHS) + r")\s+(\d{4})", text)
+    if not when:
+        raise _Miss("看不出是哪个月的表")
+    ym = (int(when.group(2)), _MONTHS.index(when.group(1)) + 1)
+    if ym > (as_of.year, as_of.month):
+        raise _Miss(f"表是 {ym[0]}-{ym[1]:02d} 版，晚于分析时点")
     m = re.search(re.escape(_DAMODARAN_ROW[rating]) + r"\s+(\d+(?:\.\d+)?)\s*%", text)
     if not m:
         raise _Miss("表里找不到该评级")
-    return float(m.group(1)) / 100, "年度表"
+    return float(m.group(1)) / 100, f"{ym[0]}-{ym[1]:02d}"
 
 
 def _first(name: str, chain: list, const: float, const_src: str) -> dict:
@@ -118,10 +142,9 @@ def _first(name: str, chain: list, const: float, const_src: str) -> dict:
         try:
             v, d = fn()
             return item(name, v, d, src, status, "；".join(why))
-        except _Miss as e:
-            why.append(f"{src}：{e}")
-        except Exception as e:                              # noqa: BLE001 —— 异常文字可能带网址，只留类型
-            why.append(f"{src}：取数出错（{type(e).__name__}）")
+        except Exception as e:                              # noqa: BLE001
+            # 自己和上游（LookupError）写的原因照录；其余异常的文字可能带网址，只留类型
+            why.append(f"{src}：{e}" if type(e) in (_Miss, LookupError) else f"{src}：取数出错（{type(e).__name__}）")
     return item(name, const, "", const_src, "constant", "；".join(why))
 
 
@@ -136,7 +159,8 @@ def riskfree(as_of: dt.date | None = None, given: dict | None = None) -> dict:
 
 
 def spread(rating: str, as_of: dt.date | None = None, lookup=None) -> dict:
-    """该评级的信用利差。`lookup(序列号) -> (小数, 日期) | None`：上游用自己的 FRED 客户端取（带快照）。"""
+    """该评级的信用利差。`lookup(序列号) -> (小数, 日期) | None`：上游用自己的 FRED 客户端取（带快照），
+    取不到可抛 LookupError 说明原因。"""
     t, sid = as_of or dt.date.today(), SPREAD_SERIES[rating]
 
     def fred():
@@ -147,7 +171,7 @@ def spread(rating: str, as_of: dt.date | None = None, lookup=None) -> dict:
             raise _Miss("没取到")
         return hit
     return _first(SPREAD_NAME, [(f"ICE BofA {rating} OAS（FRED {sid}）", "live", fred),
-                                (f"Damodaran 评级利差表 {rating}", "backup", lambda: _damodaran_spread(rating))],
+                                (f"Damodaran 评级利差表 {rating}", "backup", lambda: _damodaran_spread(rating, t))],
                   SPREAD_CONST[rating], "写死的常量表")
 
 

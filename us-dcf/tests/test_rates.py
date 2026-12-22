@@ -12,7 +12,7 @@ import valuation_lib as VL
 
 AS = dt.date(2026, 12, 21)
 CSV = 'Date,"1 Mo","10 Yr","30 Yr"\n12/21/2026,4.1,5.02,5.4\n12/18/2026,4.1,4.98,5.4\n12/17/2026,4.1,4.99,5.4\n'
-RATINGS = "<table><tr><td>6.5</td><td>Aa2/AA</td><td>0.55%</td></tr><tr><td>8.50</td><td>Aaa/AAA</td><td>0.40%</td></tr></table>"
+RATINGS = "<p>Date of Analysis : Data used is as of January 2026</p><table><tr><td>6.5</td><td>Aa2/AA</td><td>0.55%</td></tr><tr><td>8.50</td><td>Aaa/AAA</td><td>0.40%</td></tr></table>"
 
 
 class Net:
@@ -149,3 +149,44 @@ def test_地区溢价取不到时说清原因(monkeypatch, key, say):
     monkeypatch.setattr(D, "revenue_geography", lambda t: None)
     g = D.geo_weighted_erp("CAT", 0.04)
     assert not g["ok"] and say in g["note"] and "退回纯美国 ERP" in g["note"]
+
+
+# ── 代码审查 2026-12-22 的修复 ──
+def test_一月初当年文件404_仍用上一年的(net):
+    def f(u):
+        if "/2027/" in u:
+            raise D.DataError("404")
+        return CSV
+    net(treasury=f)
+    x = R.riskfree(dt.date(2027, 1, 2))
+    assert (x["value"], x["date"], x["status"]) == (0.0502, "2026-12-21", "backup")
+
+
+def test_Damodaran评级表晚于时点的不用_日期写表的年月(net):
+    net(ratings=RATINGS)
+    assert R.spread("AAA", AS, lambda s: None)["date"] == "2026-01"
+    x = R.spread("AAA", dt.date(2025, 3, 3), lambda s: None)
+    assert x["status"] == "constant" and "晚于分析时点" in x["why"]
+
+
+def test_错误页不进缓存_恢复后能取到(net):
+    net(ratings="<html>请先验证</html>", ERPbymonth=b"<html>")
+    assert R.spread("AAA", AS, lambda s: None)["status"] == "constant" == D.damodaran_erp(as_of=AS)["status"]
+    n = net(ratings=RATINGS)
+    assert R.spread("AAA", AS, lambda s: None)["status"] == "backup"
+    D.damodaran_erp(as_of=AS)
+    assert any("ERPbymonth" in u for u in n.urls)          # 没有拿缓存里的错误页充数
+
+
+def test_上游说明的失败原因带出来(net):
+    net()
+    def look(sid):
+        raise LookupError("FRED 不可用：未设置 FRED_API_KEY")
+    assert "未设置 FRED_API_KEY" in R.spread("AAA", AS, look)["why"]
+
+
+def test_ERP用常量而地区加权成功时_写明是加权前的基准():
+    import us_calibrate as C
+    erp = dict(erp=.0409, date="取数失败", source="x", status="constant")
+    names = [i["name"] for i in C._rate_inputs(R.item("无风险利率", .05, "", "", "live"), R.item("信用利差", .005, "", "", "live"), erp, {"ok": True})]
+    assert names[-1] == "股权风险溢价（地区加权前的基准）"

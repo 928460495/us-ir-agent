@@ -83,16 +83,16 @@ def reconcile(frames: dict, ledger: FactLedger, as_of: date, fye: str) -> list[s
 
 
 def spread_lookup(as_of: date, store):
-    """按 FRED 序列号查信用利差 → `us_rates.spread` 的 `lookup`：分析时点及之前最近一条 (小数, 日期)，落快照。
-    取不到（没有 key、网络、序列太短或过旧）给 None，由引擎走备用来源。"""
+    """按 FRED 序列号查信用利差 → `us_rates.spread` 的 `lookup`：**早于**分析时点的最近一条 (小数, 日期)，落快照
+    （当天的观测次日才公布）。取不到给 None 或抛 LookupError 说明原因，由引擎走备用来源。"""
     from ir_agent.sources import fred
     from ir_agent.sources.macro import MacroUnavailable
 
     def look(series_id: str):
         try:
-            rows = fred.history(series_id, as_of - timedelta(days=14), as_of, store)
-        except MacroUnavailable:
-            return None
+            rows = [x for x in fred.history(series_id, as_of - timedelta(days=14), as_of, store) if x[0] < as_of]
+        except MacroUnavailable as e:
+            raise LookupError(str(e)) from None
         return (float(rows[-1][1]) / 100, rows[-1][0].isoformat()) if rows else None
     return look
 

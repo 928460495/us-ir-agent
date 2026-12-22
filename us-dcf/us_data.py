@@ -716,10 +716,12 @@ def damodaran_erp(variant: str = "T12m", as_of: dt.date | None = None) -> dict:
     仍会返回 200 + 可观的字节数（Stooq 的教训）。"""
     import io
     try:
-        raw = _cached_bytes("damodaran_erp.xlsx", lambda: _get(ERP_URL, {"User-Agent": "Mozilla/5.0"}),
-                            ttl_hours=24 * 7)
-        if raw[:2] != b"PK":                      # XLSX 必须是 zip
-            raise ValueError("返回的不是 XLSX（多半是错误页）")
+        def load() -> bytes:
+            b = _get(ERP_URL, {"User-Agent": "Mozilla/5.0"})
+            if b[:2] != b"PK":                    # XLSX 必须是 zip；先验再落缓存，错误页不能占住 7 天
+                raise ValueError("返回的不是 XLSX（多半是错误页）")
+            return b
+        raw = _cached_bytes("damodaran_erp.xlsx", load, ttl_hours=24 * 7)
         from openpyxl import load_workbook
         ws = load_workbook(io.BytesIO(raw), data_only=True)["Historical ERP"]
         hdr = {ws.cell(1, c).value: c for c in range(1, ws.max_column + 1)}

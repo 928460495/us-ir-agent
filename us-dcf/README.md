@@ -20,8 +20,8 @@ python3 us_dcf.py NVDA --years 8 --out ~/Desktop
 | 三表（主库）| **SEC EDGAR XBRL** `companyfacts` | 否 |
 | 三表交叉校验 + 现金流 D&A 补位 | FMP `/stable/` | `FMP_API_KEY` |
 | 行情 / 指数 / 拆股 / 在外股数 | yfinance | 否 |
-| 无风险利率（10Y UST）| FRED `DGS10` | 否 |
-| 分评级信用利差（ICE BofA OAS）| FRED `BAMLC0A*` / `BAMLH0A*` | 否 |
+| 无风险利率（10Y UST）| FRED 官方接口 `DGS10`；备用：美国财政部 CSV（免 key）→ FMP | `FRED_API_KEY`（备用 `FMP_API_KEY`） |
+| 分评级信用利差（ICE BofA OAS）| FRED 官方接口 `BAMLC0A*` / `BAMLH0A*`；备用：Damodaran 评级利差表 | `FRED_API_KEY` |
 | 行业与金融机构判定 | SEC `submissions` 的 **SIC 码** | 否 |
 
 **Stooq 不可用**：它现在对无 JS 的客户端返回一个 796 字节的验证页，且 HTTP 200。

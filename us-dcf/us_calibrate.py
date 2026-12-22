@@ -198,7 +198,8 @@ HIST_YEARS = 5
 
 def _rate_inputs(rf: dict, sp: dict, erp: dict, geo: dict) -> list[dict]:
     """折现率各输入的来源记录（`us_rates.item`）；用没用常量由上层据此告警。"""
-    out = [rf, sp, R_.item("股权风险溢价", erp["erp"], erp["date"] if erp["status"] == "live" else "", erp["source"],
+    # 地区加权成功时工作簿里的 ERP 是加权后的数，这里是加权前的 —— 名称写明，免得对不上
+    out = [rf, sp, R_.item("股权风险溢价" + ("（地区加权前的基准）" if geo["ok"] else ""), erp["erp"], erp["date"] if erp["status"] == "live" else "", erp["source"],
                            erp["status"], "" if erp["status"] == "live" else "Damodaran 月度表没取到")]
     if not geo["ok"]:
         out.append(R_.item("地区风险溢价", erp["erp"], "", "纯美国 ERP", "degraded", geo["note"].split(" —— ")[0]))

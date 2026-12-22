@@ -86,3 +86,19 @@ def test_calibrate注入报表事实时不自行取companyfacts(monkeypatch):
     with pytest.raises(RuntimeError, match="到此为止"):
         C.calibrate("AAPL", facts=g, shares=15000.0, splits=[("2024-06-10", 10.0)])
     assert seen == {"g": g, "splits": [("2024-06-10", 10.0)]}
+
+
+def test_利差只用早于分析时点的_失败原因带出去(monkeypatch):
+    import pytest
+    from ir_agent import dcf_data_us as M
+    from ir_agent.sources import fred
+    from ir_agent.sources.macro import MacroUnavailable
+    AS = date(2026, 6, 30)
+    monkeypatch.setattr(fred, "history", lambda s, a, b, st: [(date(2026, 6, 29), D("0.39")), (AS, D("0.38"))])
+    assert M.spread_lookup(AS, None)("X") == (pytest.approx(0.0039), "2026-06-29")          # 当天的次日才公布，当时看不到
+
+    def boom(*a):
+        raise MacroUnavailable("FRED 不可用：未设置 FRED_API_KEY")
+    monkeypatch.setattr(fred, "history", boom)
+    with pytest.raises(LookupError, match="未设置 FRED_API_KEY"):
+        M.spread_lookup(AS, None)("X")
