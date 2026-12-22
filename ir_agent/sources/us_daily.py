@@ -9,18 +9,21 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import requests
 
+from ir_agent.ledger import Fact, Method
 from ir_agent.sources.edgar import normalize_ticker
 from ir_agent.sources.us_quotes import TIINGO_URL, Quote, QuoteUnavailable, _env, _http, record_tiingo
 
 FMP = "https://financialmodelingprep.com/stable/"
 SINA = "https://finance.sina.com.cn/staticdata/us/{}"
 SINA_FACTOR = "https://finance.sina.com.cn/us_stock/company/reinstatement/{}_qfq.js"
+MIN_BARS = 250                       # 少于一年的日线算不出像样的 β：先试下一个来源
 MAX_GAP_DAYS = 14                    # 最后一根离分析时点超过两周，就不是「当时」的行情
 _JUMP = (0.55, 1.8)                  # 还原后相邻两日之比超出这个范围，多半是拆股因子错了
 
@@ -29,8 +32,8 @@ def _tiingo_rows(ticker: str, start: date, as_of: date, store) -> list[dict]:
     t = normalize_ticker(ticker).lower()
     url, params = TIINGO_URL.format(ticker=t), {"startDate": start.isoformat(), "endDate": as_of.isoformat()}
     headers = {"Authorization": f"Token {_env('TIINGO_API_KEY')}"}
-    record_tiingo(store, [ticker])
     rows = _http(url, "Tiingo 日线", params=params, headers=headers, timeout=30)      # 6 年日线，慢代理下比报价慢
+    record_tiingo(store, [ticker])
     if isinstance(rows, list) and rows:
         store.save(source="tiingo_daily_history", payload=rows, url=url, fetched_at=datetime.now(), params=params)
     return rows
@@ -116,7 +119,8 @@ def _try(name: str, fn) -> tuple[list[dict], str]:
 
 
 def history(ticker: str, start: date, as_of: date, store) -> tuple[list[dict], str]:
-    """(日线, 来源说明)。用了备用时说明以 ℹ 开头并写明前面为什么没用上。同一公司、同一时点只取一次。"""
+    """(日线, 来源说明)。用了备用时说明以 ℹ 开头并写明前面为什么没用上。同一公司、同一时点只取一次。
+    各家都不足 `MIN_BARS` 根（多半是新上市）时取最长的，不存档。"""
     root = getattr(store, "root", None)
     path = Path(root) / "_cache" / f"us_daily_{normalize_ticker(ticker)}_{as_of.isoformat()}.json" if root else None
     if path is not None and path.exists():
@@ -127,6 +131,7 @@ def history(ticker: str, start: date, as_of: date, store) -> tuple[list[dict], s
         except (OSError, ValueError, KeyError, TypeError):
             pass
     why: list[str] = []
+    best: tuple[list[dict], str] = ([], "")
     for name, label, fn in (("Tiingo", "Tiingo 复权价", _tiingo_rows), ("FMP", "FMP 复权价", _fmp_rows),
                             ("新浪", "新浪未复权价还原拆股，未含分红", _sina_rows)):
         rows, bad = _try(name, lambda: fn(ticker, start, as_of, store))
@@ -136,13 +141,38 @@ def history(ticker: str, start: date, as_of: date, store) -> tuple[list[dict], s
         if not rows:
             why.append(bad or f"{name} 日线为空")
             continue
+        if len(rows) < MIN_BARS:
+            why.append(f"{name} 只有 {len(rows)} 根")
+            best = max(best, (rows, label), key=lambda x: len(x[0]))
+            continue
         if why:
             label = f"ℹ {label}（{'；'.join(why)}）"
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(dict(start=start.isoformat(), label=label, rows=rows), ensure_ascii=False), encoding="utf-8")
         return rows, label
+    if best[0]:
+        return best[0], f"ℹ {best[1]}（{'；'.join(why)}；取最长的一份，可能是新上市）"
     raise QuoteUnavailable(f"{normalize_ticker(ticker)} 日线三个来源都取不到：" + "；".join(why))
+
+
+def split_adjusted(shares: Fact, ticker: str, as_of: date, store) -> tuple[Fact | None, str]:
+    """封面股数是申报日的口径。申报之后、分析时点之前拆过股，就给出拆股后的股数 —— 否则拆股后的价格乘拆股前的
+    股数，市值差整个拆股倍数。返回 (调整后的事实 | None, 说明)。"""
+    try:
+        rows, _ = history(ticker, as_of - timedelta(days=366 * 6), as_of, store)
+    except QuoteUnavailable:
+        return None, "日线取不到，没能核对最近一次股数申报之后有没有拆股"
+    k, last = Decimal(1), None
+    for r in rows:
+        day, f = date.fromisoformat(str(r["date"])[:10]), r.get("splitFactor")
+        if shares.as_of < day <= as_of and f and float(f) != 1:
+            k, last = k * Decimal(str(f)), day
+    if last is None:
+        return None, ""
+    return replace(shares, value=shares.value * k, period=last.isoformat(), as_of=last, method=Method.COMPUTED,
+                   derived_from=(f"shares_outstanding@{shares.period}",)), (
+        f"最近一次股数申报（{shares.as_of.isoformat()}）之后于 {last.isoformat()} 拆股，股数已乘 {k.normalize():f} 倍")
 
 
 # ── 某个时点的收盘（不复权：要与当时的在外股数相乘） ──

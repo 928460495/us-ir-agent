@@ -45,6 +45,7 @@ class Quote:
     source: str
     source_id: str
     market_cap: Decimal | None = None       # 仅 FMP 提供，用于核对
+    prev_close: Decimal | None = None       # 仅批量报价提供：报价日的前一个交易日收盘
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,7 @@ def tiingo_used(store) -> set[str]:
 
 
 def record_tiingo(store, tickers: Iterable[str]) -> None:
+    """请求成功后才记。"""
     import json
 
     p = _usage_path(store, date.today())
@@ -115,7 +117,9 @@ def record_tiingo(store, tickers: Iterable[str]) -> None:
         return
     used = tiingo_used(store) | {normalize_ticker(t) for t in tickers}
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(sorted(used)), encoding="utf-8")
+    tmp = p.with_suffix(f".{os.getpid()}.tmp")           # 先写临时文件再替换：同时跑两家公司时不会读到半截
+    tmp.write_text(json.dumps(sorted(used)), encoding="utf-8")
+    tmp.replace(p)
 
 
 def _fmp_quote(ticker: str, store) -> Quote:
@@ -143,8 +147,8 @@ def _tiingo_close(ticker: str, store, as_of: date | None = None) -> Quote:
     if as_of is not None:
         params = {"startDate": (as_of - timedelta(days=14)).isoformat(), "endDate": as_of.isoformat()}
         kw["params"] = params
-    record_tiingo(store, [ticker])
     body = _http(url, "Tiingo 日线", **kw)
+    record_tiingo(store, [ticker])
     if isinstance(body, list) and as_of is not None:
         body = [r for r in body if str(r.get("date", ""))[:10] <= as_of.isoformat()]
     if not isinstance(body, list) or not body or body[-1].get("close") is None:
@@ -177,6 +181,17 @@ def quote_sources(ticker: str, as_of: date, today: date | None = None):
     return [("fmp_quote", fmp_guarded), tiingo, sina]
 
 
+PARTIAL = "⚠ 同业报价没取全"                # 带这句开头的结果不存档，下一阶段整批重取
+
+
+def _pos(v) -> Decimal | None:
+    try:
+        d = Decimal(str(v))
+    except ArithmeticError:
+        return None
+    return d if d > 0 else None
+
+
 TENCENT_URL = "https://qt.gtimg.cn/q="
 TENCENT_BATCH = 60
 
@@ -203,6 +218,8 @@ def _peer_quotes_tencent(tickers: list[str], store) -> tuple[dict[str, Quote], l
         try:
             text = _tencent_text(url)
         except QuoteUnavailable as e:
+            if not any(n.startswith(PARTIAL) for n in notes):
+                notes.append(f"{PARTIAL}（{e}）")
             notes += [f"{t}：{e}" for t in chunk]
             continue
         sid = store.save(source="tencent_us", payload={"raw": text}, url=url, fetched_at=datetime.now())
@@ -220,7 +237,7 @@ def _peer_quotes_tencent(tickers: list[str], store) -> tuple[dict[str, Quote], l
             except (TypeError, ValueError, ArithmeticError):
                 notes.append(f"{t}：腾讯没有有效价格（可能停牌或退市）")
                 continue
-            got[t] = Quote(price=px, as_of=day, source="tencent_us", source_id=sid)
+            got[t] = Quote(price=px, as_of=day, source="tencent_us", source_id=sid, prev_close=_pos(f[4]))
     return got, notes
 
 
@@ -238,12 +255,14 @@ def fetch_peer_quotes(tickers: list[str], store) -> tuple[dict[str, Quote], list
         got, notes, failed = _peer_quotes_tiingo(tickers, store)
     except QuoteUnavailable as e:
         got, notes, failed = {}, [f"同业报价：{e}"], str(e)
+    if not got and tickers:
+        failed = failed or "Tiingo IEX 一只都没返回"
     if not failed:
         return got, head + notes
     alt, alt_notes = _peer_quotes_tencent(tickers, store)
     if len(alt) >= len(got):
         return alt, head + [f"ℹ 同业报价整批改用腾讯（{failed}）"] + alt_notes
-    return got, head + notes
+    return got, head + [f"{PARTIAL}（{failed}；腾讯取到的更少）"] + notes
 
 
 def _peer_quotes_tiingo(tickers: list[str], store) -> tuple[dict[str, Quote], list[str], str]:
@@ -254,7 +273,6 @@ def _peer_quotes_tiingo(tickers: list[str], store) -> tuple[dict[str, Quote], li
     报价日按纽约时区换算（收盘 16:00 ET 即 UTC 20:00 / 21:00，UTC 凌晨的时间戳仍属前一交易日）。
     """
     key = _env("TIINGO_API_KEY")
-    record_tiingo(store, tickers)
     got: dict[str, Quote] = {}
     notes: list[str] = []
     failed = ""
@@ -273,6 +291,7 @@ def _peer_quotes_tiingo(tickers: list[str], store) -> tuple[dict[str, Quote], li
             failed = "Tiingo IEX 批量返回非列表"
             notes += [f"{t}：{failed}" for t in chunk]
             continue
+        record_tiingo(store, chunk)
         sid = store.save(source="tiingo_iex_batch", payload=body, url=IEX_URL,
                          fetched_at=datetime.now(), params=params)
         rows = {str(r.get("ticker", "")).upper(): r for r in body}
@@ -286,13 +305,35 @@ def _peer_quotes_tiingo(tickers: list[str], store) -> tuple[dict[str, Quote], li
                 notes.append(f"{t}：Tiingo IEX 无有效价格")
                 continue
             day = datetime.fromisoformat(ts).astimezone(_NY).date()
-            got[t] = Quote(price=Decimal(str(px)), as_of=day, source="tiingo_iex", source_id=sid)
+            got[t] = Quote(price=Decimal(str(px)), as_of=day, source="tiingo_iex", source_id=sid,
+                           prev_close=_pos(r.get("prevClose")))
     return got, notes, failed
 
 
 def _peer_cache_path(store, as_of: date):
     from pathlib import Path
     return Path(store.root) / "_cache" / f"peer_quotes_{as_of.isoformat()}.json"
+
+
+def _asof_quotes(got: dict[str, Quote], as_of: date) -> tuple[dict[str, Quote], list[str]]:
+    """批量接口只有当前价。报价日晚于分析时点时：只晚一个交易日就用昨收（正是分析时点的收盘），再晚就不用 ——
+    那是分析时点看不到的价格。"""
+    from dataclasses import replace
+
+    out, late = {}, []
+    for t, q in got.items():
+        if q.as_of <= as_of:
+            out[t] = q
+            continue
+        prev = q.as_of - timedelta(days=1)
+        while prev.weekday() > 4:
+            prev -= timedelta(days=1)
+        if prev <= as_of and q.prev_close:
+            out[t] = replace(q, price=q.prev_close, as_of=prev)
+        else:
+            late.append(t)
+    return out, ([f"⚠ {len(late)} 只同业的报价日晚于分析时点 {as_of.isoformat()}（批量接口只有当前价），不用："
+                  + "、".join(late[:8]) + ("…" if len(late) > 8 else "")] if late else [])
 
 
 def fetch_peer_quotes_cached(tickers: list[str], store, as_of: date) -> tuple[dict[str, Quote], list[str]]:
@@ -311,6 +352,7 @@ def fetch_peer_quotes_cached(tickers: list[str], store, as_of: date) -> tuple[di
                                   source=v.get("source", "tiingo_iex"), source_id=v.get("source_id", ""))
         except (OSError, ValueError, KeyError):
             cached = {}
+        cached = {t: q for t, q in cached.items() if q.as_of <= as_of}
     want = [normalize_ticker(t) for t in tickers]
     missing = [t for t in want if t not in cached]
     notes: list[str] = []
@@ -320,7 +362,16 @@ def fetch_peer_quotes_cached(tickers: list[str], store, as_of: date) -> tuple[di
     if missing:
         got, n2 = fetch_peer_quotes(missing, store)
         notes += n2
+        got, late = _asof_quotes(got, as_of)
+        notes += late
+        if cached:                      # 名单里新增的几只：来源与存档不同就不混用
+            src = {q.source for q in cached.values()}
+            odd = [t for t, q in got.items() if q.source not in src]
+            if odd:
+                notes.append(f"ℹ 新增同业 {'、'.join(odd[:8])}{'…' if len(odd) > 8 else ''} 的报价与存档不同源，不混用，本轮不计")
+            got = {t: q for t, q in got.items() if t not in odd}
         cached.update(got)
+    if missing and got and not any(n.startswith(PARTIAL) for n in notes):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps({t: {"price": str(q.price), "as_of": q.as_of.isoformat(), "source": q.source,
                                      "source_id": q.source_id} for t, q in cached.items()},

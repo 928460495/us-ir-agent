@@ -82,7 +82,7 @@ def test_缺价的标的逐只说明_腾讯也不行时保留取到的那批(mon
     _fake(monkeypatch, handler)
     got, notes = fetch_peer_quotes([f"T{i}" for i in range(152)], store)
     assert "T0" not in got and "T100" in got
-    assert sum("HTTP 500" in n for n in notes) == 100
+    assert sum("HTTP 500" in n for n in notes if not n.startswith("⚠")) == 100
     assert any(n.startswith("T150：") and "未返回" in n for n in notes)
     assert any(n.startswith("T151：") and "价格" in n for n in notes)
 

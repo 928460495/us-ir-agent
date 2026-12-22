@@ -573,6 +573,14 @@ def _run_us(code: str, year: int, as_of: date, snapshot_dir: Path | str,
     # 3) 行情。FMP 为主、Tiingo 兜底；市值 = 收盘价 × EDGAR 在外股数。同一分析时点只取一次（见下）。
     shares, shares_why = _latest_shares(led, as_of)
     quote_notes: list[str] = []
+    if shares is not None:
+        from ir_agent.sources.us_daily import split_adjusted
+        adj, why = split_adjusted(shares, ticker, as_of, store)
+        if adj is not None:                 # 进账本：市值、每股价值、可比都从账本取最新一条股数
+            led.put(adj)
+            shares = adj
+        if why:
+            quote_notes.append(why)
 
     def _src(fetch):
         def _f() -> list[Fact]:

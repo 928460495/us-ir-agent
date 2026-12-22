@@ -55,7 +55,7 @@ def gather_us(r, as_of: date, snapshot_dir) -> tuple[PeerObs, list[PeerObs], lis
     if not books or peers is None:
         raise RelvalUnavailable("行业样本未取到（第一阶段行业聚合失败或未运行）")
     if not quotes:
-        raise RelvalUnavailable("同业行情未取到（Tiingo IEX 批量不可用），无从算倍数")
+        raise RelvalUnavailable("同业行情未取到（Tiingo 与腾讯批量报价都不可用），无从算倍数")
     ends = getattr(r, "target_ends", None) or {}
 
     mc = next((f for f in (r.quotes.facts if r.quotes else []) if f.key == "market_cap"), None)
@@ -104,7 +104,7 @@ def gather_us(r, as_of: date, snapshot_dir) -> tuple[PeerObs, list[PeerObs], lis
             continue
         q = quotes.get(t)
         if q is None:
-            notes.append(f"{t} {b.name}：无行情（Tiingo IEX 未返回），剔除")
+            notes.append(f"{t} {b.name}：无行情（批量报价没有返回），剔除")
             continue
         if not within_quote_window(q.as_of, qday):
             # 3 天容差（用户 2026-12-02），与可比同一条规则
