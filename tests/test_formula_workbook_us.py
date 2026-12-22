@@ -51,6 +51,14 @@ CHANGE = parse_meth("""模式: 变化
 公式: 毛利率 = 上期(毛利率) + 结构 / 100
 """).model
 CHANGE_ROWS = {"量增": ("-3%", "2%", "5%"), "价增": ("-2%", "1%", "3%"), "结构": ("0", "0.4", "0.8")}
+CHANGE_ABS = parse_meth("""模式: 变化
+因子: 量增 | 出货量同比变化率 | 变化率 | 10-K | 出货量
+因子: 增量 | 新增业务收入增量 | 百万美元 | 10-K | 新增业务
+因子: 结构 | 服务占比提升对毛利率的贡献 | pp | 10-K | 服务收入
+公式: 营收 = 上期(营收) × (1 + 量增) + 增量
+公式: 毛利率 = 上期(毛利率) + 结构 / 100
+""").model
+CHANGE_ABS_ROWS = {"量增": ("-3%", "2%", "5%"), "增量": ("-9000", "4000", "30000"), "结构": ("0", "0.4", "0.8")}
 
 
 def _build(model, rows, extra, tmp_path):
@@ -83,8 +91,9 @@ def _engine(a, cal):
     return {c.name.lower(): assume.synthesize_raw(a, c, bm, bases) for c in (Case.BULL, Case.BASE, Case.BEAR)}
 
 
-@pytest.mark.parametrize("model,rows,extra", [(LEVEL, LEVEL_ROWS, LEVEL_BASE), (CHANGE, CHANGE_ROWS, "")],
-                         ids=["水平模式", "变化模式_上期毛利率"])
+@pytest.mark.parametrize("model,rows,extra", [(LEVEL, LEVEL_ROWS, LEVEL_BASE), (CHANGE, CHANGE_ROWS, ""),
+                                              (CHANGE_ABS, CHANGE_ABS_ROWS, "")],
+                         ids=["水平模式", "变化模式_上期毛利率", "变化模式_绝对金额"])
 def test_工作簿合成格与ir_agent引擎逐档逐年一致(model, rows, extra, tmp_path):
     a, cal, path = _build(model, rows, extra, tmp_path)
     want = _engine(a, cal)
@@ -122,3 +131,21 @@ def test_read_inputs读到驱动表合成出的增速(tmp_path):
     got = V.read_inputs(str(path))["growth"]
     # 第 1 年被季度锚定覆盖（三档相同），从第 2 年起应等于合成增速
     assert all(abs(D(str(g)) - w) < D("1e-9") for g, w in zip(got[1:], want[1:]))
+
+
+def test_锚定时驱动块带首年锚定营收_只在公式读上期营收时(tmp_path):
+    a, cal, _ = _build(CHANGE_ABS, CHANGE_ABS_ROWS, "", tmp_path)
+    assert assume.anchor_from_cal(cal) is not None          # 夹具必须带锚定，否则这条测不到东西
+    block = assume.to_driver_block(a, cal)
+    assert block["anchor_rev_y1"] == pytest.approx(block["base"]["revenue"] * (1 + float(a.anchor_y1[0])))
+    a, cal, _ = _build(LEVEL, LEVEL_ROWS, LEVEL_BASE, tmp_path)
+    assert assume.to_driver_block(a, cal)["anchor_rev_y1"] is None
+
+
+def test_生效增速等于驱动页合成增速_绝对金额(tmp_path):
+    """DCF 用的是假设页（引用驱动页），ir-agent 给人看的是 synthesize：两边第 2 年起必须同一个数。"""
+    a, cal, path = _build(CHANGE_ABS, CHANGE_ABS_ROWS, "", tmp_path)
+    growth, *_ = _sheet_values(path, "营收增速（合成）", cal)
+    shown = assume.apply_to(cal, a)["judg"]["growth_scen"]
+    for case in ("bull", "base", "bear"):
+        assert [float(x) for x in growth[case][1:]] == pytest.approx(shown[case][1:], abs=1e-9)
