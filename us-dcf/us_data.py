@@ -20,6 +20,7 @@ import numpy as np, pandas as pd
 import current_investments
 import debt_tags
 import equity_method
+import private_equity
 import rd_tags
 
 MN = 1e6                       # 百万美元
@@ -288,8 +289,8 @@ TAGS_BS = {   # 时点数
                  "AvailableForSaleSecuritiesNoncurrent", "OtherLongTermInvestments"],
     # 非上市股权投资：GOOGL $641 亿、NVDA $223 亿，是权益桥里的真实非经营资产，
     # 不单列就会被倒挤进「其他非流动资产」，从而在估值里凭空消失。
-    "非上市股权投资": ["EquitySecuritiesWithoutReadilyDeterminableFairValueAmount",
-                       "EquitySecuritiesFVNINoncurrent"],
+    # 只认这一个标签：EquitySecuritiesFVNINoncurrent 多为有市价的长期证券，可能已在「长期投资」里。
+    "非上市股权投资": [private_equity.TAG],
     "权益法投资": ["EquityMethodInvestments"],
     "商誉": ["Goodwill"],
     "无形资产": ["FiniteLivedIntangibleAssetsNet", "IntangibleAssetsNetExcludingGoodwill"],
@@ -577,10 +578,14 @@ def statements(g: dict, ticker: str, nyears: int = 5, splits: list | None = None
     em = equity_method.reclass(g, bal, ends)  # 倒挤之后：权益法持股移出投入资本
     if em:
         diag["权益法持股"] = [f"{ends[-1]} 计 {em['value']:,.0f} 百万美元（账面 {em['book']:,.0f}）：{em['note']}"]
+    pe_v, pe_note = private_equity.reclass(g, bal, ends)      # 同上：非上市股权移出投入资本，按账面进长期投资
+    if pe_note:
+        diag["非上市股权"] = [f"{ends[-1]}：{pe_note}"]
     _captive_fin(g, bal, inc, ends, diag)          # 倒挤之后：自营金融应收款移出营运资本
     assert_complete(inc, bal, cfs, ends, diag)     # 关键科目缺期 → 硬失败
     shr = build(TAGS_SHARES, True, scale=MN, splits=sp)   # 股数按拆股还原，单位百万股
-    return dict(income=inc, balance=bal, cashflow=cfs, shares=shr, ends=ends, diag=diag, equity_method=em)
+    return dict(income=inc, balance=bal, cashflow=cfs, shares=shr, ends=ends, diag=diag, equity_method=em,
+                private_equity=dict(value=pe_v, note=pe_note))
 
 
 # ============================================================

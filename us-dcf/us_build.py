@@ -595,7 +595,7 @@ def build(cal: dict, path: str) -> dict:
           ("估值基准日滚动年数", DC["roll"], "0.000", f"{ENDS[-1]} → {M['asof']}（非 12-31 财年在此体现）"),
           ("期间已付分红与回购（百万美元）", DC.get("paid", 0.0), NUM, DC.get("paid_note") or "财年末到评估日实际付出的分红与回购"),
           ("非经营资产（加回）", DC["nonop"], NUM, "长期有价证券与权益法持股；短期投资已在净负债中扣除"
-             + (f"。权益法持股：{DC['nonop_note']}" if DC.get("nonop_note") else "")),
+             + (f"。{DC['nonop_note']}" if DC.get("nonop_note") else "")),
           ("少数股东扣除方式（1=账面 2=价值）", DC["mi_mode"], "0", "价值法按其利润分成折算"),
           ("研发资本化开关（1=开 0=关）", DC.get("rd_cap", 1), "0",
            "Damodaran 口径：研发是投资不是费用。开启后【只影响投入资本与 ROIC】，"

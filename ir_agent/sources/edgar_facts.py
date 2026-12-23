@@ -38,6 +38,7 @@ def _load_shared(name: str):
 CI = _load_shared("current_investments")
 DT = _load_shared("debt_tags")
 EM = _load_shared("equity_method")
+PV = _load_shared("private_equity")
 RT = _load_shared("rd_tags")
 
 FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A")
@@ -98,6 +99,7 @@ _INSTANT: dict[str, tuple[str, ...]] = {
     "long_equity_invest": ("EquityMethodInvestments",),
     # 有同日市值的按市值（us-dcf/equity_method）；可比的 EV 与权益桥用它，long_equity_invest 仍是账面
     "equity_method_value": (EM.TAG,),
+    "private_equity_value": (PV.TAG,),       # 非上市股权账面：可比 EV 减去它
     "goodwill": ("Goodwill",),
     "intangible_asset": ("FiniteLivedIntangibleAssetsNet", "IntangibleAssetsNetExcludingGoodwill"),
     "total_assets": ("Assets",),

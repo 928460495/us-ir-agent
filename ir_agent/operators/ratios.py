@@ -188,7 +188,7 @@ def _market(f) -> dict:
         # 为负（子公司累计亏损）照常加回，不截成 0。
         minority = te.value - eqp.value
         # 美股：短期投资与权益法持股的收益不在 EBITDA 里，EV 也不含它们（与相对估值、DCF 同一口径，2026-12-23）
-        inv = (sum((x.value for k in ("trading_finasset", "equity_method_value") if (x := f(k)) is not None),
+        inv = (sum((x.value for k in ("trading_finasset", "equity_method_value", "private_equity_value") if (x := f(k)) is not None),
                    Decimal(0)) if pre else Decimal(0))
         ev = mc.value + _debt_of(f) - cash.value + minority - inv
         v = None if ebitda <= 0 or ev <= 0 else ev / ebitda

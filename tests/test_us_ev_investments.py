@@ -38,3 +38,13 @@ def test_只有美股把短期投资与权益法持股计入(code, want):
 def test_工作簿每股公式含投资(tmp_path):
     from ir_agent.relval_sheet import EV_FORMULA
     assert "+{inv}" in EV_FORMULA["ev_ebitda"] and "+{inv}" in EV_FORMULA["ev_sales"]
+
+
+def test_非上市股权也从可比EV里减去():
+    led = ledger("USD", interest_expense_fe=0, trading_finasset=30, private_equity_value=25, **_BS)
+    assert relval_data.obs_from_ledger("KO", "KO", led, "2025FY", AS_OF, D(1000)).investments == D(55)
+    assert ratios.compute(led, "2025FY", AS_OF).facts["ev_ebitda"].value == D(945) / D(130)
+
+
+def test_账本取数映射含非上市股权():
+    assert edgar_facts._INSTANT["private_equity_value"] == ("EquitySecuritiesWithoutReadilyDeterminableFairValueAmount",)

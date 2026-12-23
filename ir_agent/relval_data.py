@@ -276,7 +276,7 @@ def obs_from_ledger(code: str, name: str, led: FactLedger, period: str,
            if net_profit is not None and equity_parent and equity_parent > 0 else None)
     roe3y, roe3y_basis = _roe3y(led, period, as_of)
     from ir_agent.market import is_us
-    inv = (sum((v for k in ("trading_finasset", "equity_method_value") if (v := bv(k)) is not None), Decimal(0))
+    inv = (sum((v for k in ("trading_finasset", "equity_method_value", "private_equity_value") if (v := bv(k)) is not None), Decimal(0))
            if is_us(code) else Decimal(0))
     ebitda = eb[0] if eb else None
     margin = ebitda / revenue if ebitda is not None and revenue and revenue > 0 else None
