@@ -4620,6 +4620,12 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
     latest_annual = _latest_annual_period(r.ledger, as_of)
     base_margin = (_fact_value(r.ledger, "gross_margin", latest_annual, as_of)
                   if latest_annual else None)
+    if _is_us_run(r):                          # 同业费用率参照：可比与同业财报本阶段已重建，不另取数
+        from ir_agent import opex_peers
+        try:
+            cal["judg"]["opex_peers"] = opex_peers.from_result(r, latest_annual, as_of)
+        except Exception as e:                              # noqa: BLE001
+            print(f"同业费用率没算出来（{e.__class__.__name__}: {str(e)[:120]}），提示词里写明没有", file=sys.stderr)
     # 审核者的账本事实目录：原判断项假设辩论靠它发现过「应付账款天数在同业 17
     # 分位，证伪了『对供应商占款强』」—— 辩论并进审核者，这份资料一起交过去。
     try:

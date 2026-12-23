@@ -127,6 +127,8 @@ def check(a) -> tuple[list[str], list[str]]:
         if item not in got:
             blocking.append(f"缺 {item}（稳态值，第 6–10 年过渡期收敛的目标）")
     if market == "us":
+        from ir_agent import opex_peers
+        problems += opex_peers.outside(a)
         fatal, soft = _year1_check(a)
         blocking += [f"首年费用率不可能成立：{fatal}"] if fatal else []
         problems += soft
@@ -229,20 +231,18 @@ def _pct(x) -> str:
 
 
 def history_lines(market: str, judg: dict) -> list[str]:
-    """各科目逐年历史费用率、最新一年、近 3 年均值（旧的默认口径，作对照）、同业中位数。"""
+    """各科目逐年历史费用率、最新一年、近 3 年均值（旧的默认口径，作对照）。同业数另见 `opex_peers`。"""
     hist = (judg or {}).get("opex_hist") or {}
     years = hist.get("years") or []
-    peers = (judg or {}).get("opex_peer_median") or {}
     out = []
     for item in OPEX_ITEMS[market]:
         xs = [x for x in (hist.get(item) or []) if x is not None]
         if not xs:
-            out.append(f"  - {item}：历史：无" + (f"；同业中位数 {_pct(peers[item])}" if item in peers else ""))
+            out.append(f"  - {item}：历史：无")
             continue
         series = "、".join(f"{y} {_pct(x)}" for y, x in zip(years[-len(xs):], xs))
         tail = xs[-3:]
-        out.append(f"  - {item}：{series}；最新 {_pct(xs[-1])}；近3年均值 {_pct(sum(tail) / len(tail))}"
-                   + (f"；同业中位数 {_pct(peers[item])}" if item in peers else ""))
+        out.append(f"  - {item}：{series}；最新 {_pct(xs[-1])}；近3年均值 {_pct(sum(tail) / len(tail))}")
     return out
 
 
@@ -271,6 +271,11 @@ def other_op_lines(judg: dict) -> list[str]:
     return out
 
 
+def _peer_lines(judg: dict) -> list[str]:
+    from ir_agent import opex_peers
+    return opex_peers.lines((judg or {}).get("opex_peers") or {}) or ["", "同业费用率：这次没有取到，稳态值按本司历史与行业常识判断，并写明依据。"]
+
+
 def prompt_section(market: str, judg: dict) -> str:
     items = OPEX_ITEMS[market]
     steady = steady_items(market)
@@ -281,6 +286,7 @@ def prompt_section(market: str, judg: dict) -> str:
         "**看趋势，不要简单取均值**：近 3 年均值在费用率单向变化的公司身上会抹掉经营杠杆"
         "（或掩盖费用率回升）。",
         *history_lines(market, judg),
+        *(_peer_lines(judg) if market == "us" else []),
         *(other_op_lines(judg) if OTHER in items else []),
         "",
         f"稳态值（各一行，年份写「稳态」）：{'、'.join(steady)}。第 6–10 年是过渡期，代码按规则把"
@@ -363,6 +369,9 @@ def describe_lines(a) -> list[str]:
         for r in a.steady_rows:
             lines.append(f"| {row_label(r)} | {r.bear:.2%} | {r.base:.2%} | {r.bull:.2%} | {r.note or '—'} | {ref(r)} |")
         lines.append("")
+        from ir_agent import opex_peers
+        if (peer := opex_peers.lines(getattr(a, "opex_peers", None) or {})):
+            lines += peer[1:2] + [""] + peer[2:] + [""]
     gm_case: dict = {}
     try:
         if a._m() is not None and a.base_margin is not None:

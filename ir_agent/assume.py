@@ -302,6 +302,8 @@ def to_json(a: "AssumptionSet", **extra) -> dict:
         out["market"] = a.market
         out["opex_rows"] = [OJ.row_to_dict(r) for r in a.opex_rows]
         out["steady_rows"] = [OJ.row_to_dict(r) for r in a.steady_rows]
+    if a.opex_peers:
+        out["opex_peers"] = a.opex_peers
     if a.base_values:
         out["base_values"] = {
             k: {"value": str(v.value), "bases": [b.to_dict() for b in v.bases],
@@ -380,6 +382,7 @@ def from_json(d: dict, code: str = "") -> tuple["AssumptionSet", list[str]]:
         a.opex_rows = [OJ.row_from_dict(x, edits) for x in d.get("opex_rows") or []]
         a.steady_rows = [OJ.row_from_dict(x, edits) for x in d.get("steady_rows") or []]
     a.anchor_explain = str(d.get("anchor_explain") or "")
+    a.opex_peers = d.get("opex_peers") or {}
     return a, edits
 
 
@@ -454,6 +457,7 @@ class AssumptionSet:
     anchor_y1: tuple | None = None
     # 首年剩余季度检查的输入（中期锚定 + 其他经营费用逐季明细，仅美股）。派生量，不进 JSON。
     year1_cal: dict | None = None
+    opex_peers: dict = field(default_factory=dict)      # 同业费用率参照（`opex_peers`，仅美股；进 JSON 给网站用）
     # 分解模式：首年因子按真实判断填，合成与锚定值对不上时填写者写的「锚定说明」（#3，2026-12-02）。
     # 代码把偏差连同这句交审核者，不要求因子凑出锚定值。
     anchor_explain: str = ""
