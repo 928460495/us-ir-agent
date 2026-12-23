@@ -65,7 +65,7 @@ _SCEN_COLS = ("B", "C", "D")          # Bull / Base / Bear —— 与 1_Assumpti
 _PCT_UNITS = ("变化率", "%", "百分比")
 
 
-def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row):
+def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row, live_levels=False):
     """建「1b_驱动分解」，并把 1_Assumptions 的增速/毛利率改为跨表引用。
 
     **公式化（ir-agent 2026-10-14，drivers schema 2）。** ir-agent 交来模式、因子、
@@ -162,6 +162,11 @@ def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row):
                     out.append(f"$B${rows['rev0']}")
                 elif val == "毛利率":
                     bls = drv.get("base_levels")
+                    if live_levels and bls and yi >= 1 and case != "base":
+                        # 乐观、悲观被收窄后，第 1 年合成值跟着变：平移量用本列现算（与 margin_bases 同一式子），
+                        # 中性列仍用交来的数，中性值不变
+                        out.append(f"($B${rows['gm0']}+{drv['anchor_y1'][case]}-{col}{rows['gm'][0]})")
+                        continue
                     out.append(f"{bls[case][max(yi, 0)]}" if bls and yi >= 0
                                else f"$B${rows['gm0']}")
                 else:
@@ -222,6 +227,7 @@ def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row):
             for ci, col in enumerate(_SCEN_COLS):
                 assum_ws.cell(start + yi, 2 + ci,
                               f"='1b_驱动分解'!{col}{r_}").font = F_FX
+    return rows["f"]
 
 
 def _rf_note(meta: dict) -> str:
@@ -763,8 +769,20 @@ def build(cal: dict, path: str) -> dict:
                         HC=HC, CC=CC, BASE=BASE, NH=NH, NY=NY, ENDS=ENDS)
     # 驱动因子分解：只有上游（ir-agent 的方法论预研）给出 drivers 时才建表；
     # 没有时工作簿形状与从前完全一致（与 ashare_build 同一约定）
-    if JU.get("drivers"):
-        _build_driver_sheet(wb, JU["drivers"], YE, ws, G_ROW, M_ROW)
+    SP = JU.get("spread")                  # 悲观、乐观的合成（ir-agent 第二批第 3 项）；没有时三档照旧
+    frows = (_build_driver_sheet(wb, JU["drivers"], YE, ws, G_ROW, M_ROW, live_levels=bool(SP))
+             if JU.get("drivers") else [])
+    if SP:
+        import spread_sheet
+        cells = {"f:growth": (ws.title, [G_ROW + i for i in range(NJ)]), "f:gm": (ws.title, [M_ROW + i for i in range(NJ)])}
+        for f in (JU.get("drivers") or {}).get("factors") or []:
+            cells[f"f:{f['short']}"] = ("1b_驱动分解", [x[f["short"]] for x in frows])
+        for item, lbl in OPEX_LABEL.items():
+            cells[f"o:{item}"] = (ws.title, [OPEX_ROW[lbl] + i for i in range(NJ)])
+            cells[f"s:稳态{item}"] = (ws.title, [STR[f"稳态 {lbl}"]])
+        cells["s:稳态毛利率"] = (ws.title, [STR["稳态毛利率"]])
+        cells["s:终值ROIC溢价"] = (ws.title, [STR["终值 ROIC 收敛溢价（三档）"]])
+        spread_sheet.attach(wb, SP, {x["key"]: cells[x["key"]] for x in SP["items"]}, ws.title)
     return _statements(wb, cal, path)
 
 

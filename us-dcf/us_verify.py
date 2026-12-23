@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 import math, os, re as _re
+from decimal import Decimal
 import numpy as np
 import re
 from openpyxl import load_workbook
@@ -73,7 +74,8 @@ def _eval_arith(wb, sheet, expr, _depth):
     """
     def repl(m):
         v = _cell_value(wb, sheet, f"{m.group(1)}{m.group(2)}", _depth + 1)
-        return f"({float(v)})"
+        # 十进制写法：小于万分之一的数按默认会写成 -6e-05，下面的白名单不认字母，整条算式就被放弃
+        return f"({Decimal(repr(float(v))):f})"
     try:
         text = _ARITH_CELL_RE.sub(repl, expr)
     except _CircularRefError:
@@ -137,8 +139,11 @@ def _cell_value(wb, sheet, addr, _depth=0):
     return _cell_value(wb, nxt, target, _depth + 1)
 
 
-def read_inputs(path: str) -> dict:
-    wb = load_workbook(path)
+def read_inputs(path: str, wb=None, k=None) -> dict:
+    """`wb`、`k`：悲观乐观合成的复核用（spread_sheet.check）—— 传改过的内存副本与指定的收窄比例。"""
+    import spread_sheet
+    wb = wb if wb is not None else load_workbook(path)
+    spread_sheet.resolve(wb, k)
     a = wb["1_Assumptions"]; am = _rowmap(a)
 
     def _cell(ref, _d=0):
@@ -214,7 +219,7 @@ def read_inputs(path: str) -> dict:
         dcf["期间已付分红与回购"] = None
 
     def steady(lbl):
-        return float(a.cell(_find(am, lbl), 1 + scen).value)
+        return float(_cell_value(wb, a, f"{'ABCD'[scen]}{_find(am, lbl)}"))
     # ROIC 溢价：DR 这一格默认是公式（取稳态区当前情景）；被人改成数字时以数字为准
     pv = a.cell(_find(am, "终值 ROIC 收敛溢价（模式2 用）"), 2).value
     dcf["终值 ROIC 收敛溢价（模式2 用）"] = (steady("终值 ROIC 收敛溢价（三档）")
@@ -553,6 +558,12 @@ def verify(path: str, quiet: bool = False):
     for i in range(ny):
         chk("DCF-FCFF", "5_DCF", f"{CL(2+i)}{fr}", rows[i]["fcff"])
 
+    # 悲观、乐观的合成：独立重算收窄比例；中性档时再逐项重算单项影响
+    import spread_sheet
+    fails += spread_sheet.check(path, load_workbook, read_inputs, recompute, lambda c: G(spread_sheet.SHEET.upper(), c),
+                                ("1_Assumptions", _find(_rowmap(wb["1_Assumptions"]), "选择情景")),
+                                deep=int(wb["1_Assumptions"].cell(_find(_rowmap(wb["1_Assumptions"]), "选择情景"), 2).value or 2) == 2)
+
     # 敏感性中心格：生效 WACC + 生效 g 必须复现基准每股价值
     base_ps = G("5_DCF", f"B{_find(dm, '每股内在价值')}")
     sr = _find(dm, "WACC \\ g")
@@ -631,8 +642,12 @@ def verify_all_scenarios(path: str, quiet: bool = False, values: dict | None = N
     wb0 = load_workbook(path); a0 = wb0["1_Assumptions"]
     sr = _find(_rowmap(a0), "选择情景")
     cur = int(a0.cell(sr, 2).value or 2)
-    for sc, nm in [(1, "Bull"), (2, "Base"), (3, "Bear")]:
-        if sc == cur:
+    import spread_sheet
+    sp = spread_sheet.read(wb0)
+    # 有「1c_悲观乐观合成」时再验压力情形（口径开关 = 0：全部同时最差或最好）
+    todo = [(1, "Bull", 1), (2, "Base", 1), (3, "Bear", 1)] + ([(1, "StressBull", 0), (3, "StressBear", 0)] if sp else [])
+    for sc, nm, sw in todo:
+        if sc == cur and sw:
             f, dv = verify(path, quiet=True)
         else:
             # 每次一个独立临时目录：固定文件名在两次估值同时跑时会互删（测试并行时实测）
@@ -640,7 +655,10 @@ def verify_all_scenarios(path: str, quiet: bool = False, values: dict | None = N
             tmp = os.path.join(tdir, os.path.basename(path))
             try:
                 shutil.copy(path, tmp)
-                w = load_workbook(tmp); w["1_Assumptions"].cell(sr, 2).value = sc; w.save(tmp)
+                w = load_workbook(tmp); w["1_Assumptions"].cell(sr, 2).value = sc
+                if sp:
+                    w[spread_sheet.SHEET].cell(*sp["sw_cell"]).value = sw
+                w.save(tmp)
                 f, dv = verify(tmp, quiet=True)
             finally:
                 shutil.rmtree(tdir, ignore_errors=True)

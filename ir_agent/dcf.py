@@ -209,7 +209,12 @@ class DcfResult:
     mc: dict = field(default_factory=dict)
     # DCF 三档每股价值（键 bear / base / bull）。验算未全部通过时为空 —— 相对估值页的
     # 足球场图要画三档，不能拿一个没验算过的数去画。
+    # 有判断项时（第二批第 3 项起）：悲观、乐观 = 约十次里最差、最好的一次（`spread`）；算不出时只剩 base。
     scenario_ps: dict = field(default_factory=dict)
+    # 压力情形：所有判断项同时最差、最好（键 bear / bull）—— 就是第 3 项之前的悲观、乐观。
+    stress_ps: dict = field(default_factory=dict)
+    # `spread.compute` 的结果：收窄比例、单项影响、同组相关系数改成 0 与 0.6 时的取值。空 = 没有判断项或没算出
+    spread: dict = field(default_factory=dict)
     # 加回 SBC 口径的每股价值（美股，验算通过才算）。**只用于与卖方「调整后」口径对账**，主结论用
     # GAAP 口径的 value_per_share（spec 2026-11-16 C；PLTR SBC 约占营收 15%，卖方普遍加回）。
     value_per_share_sbc_addback: Decimal | None = None
@@ -275,7 +280,13 @@ class DcfResult:
         if self.value_per_share_sbc_addback is not None:
             lines.append(f"  加回股权激励口径（仅用于与卖方「调整后」口径对账；主结论用上方 GAAP 口径）："
                          f"每股 [[valuation.value_per_share_sbc_addback{at}]]")
-        if self.scenario_ps:
+        if self.stress_ps and self.spread:
+            from ir_agent import spread as SP
+            lines += SP.summary_lines(at, self.spread["borrowed"])
+        elif self.stress_ps:
+            lines.append(f"  压力情形（所有判断项同时最差或最好）：[[valuation.dcf_stress_bear{at}]] 至 "
+                         f"[[valuation.dcf_stress_bull{at}]]；本次没有算出悲观、乐观，不要把压力情形写成悲观、乐观")
+        elif self.scenario_ps:
             lines.append(f"  DCF 三档（人批准的悲观／中性／乐观）：悲观 [[valuation.dcf_bear{at}]]　"
                          f"中性 [[valuation.dcf_base{at}]]　乐观 [[valuation.dcf_bull{at}]]")
         if self.mc:
@@ -594,6 +605,11 @@ def to_facts(res: DcfResult, as_of: date,
     ]
     out += [f(f"valuation.dcf_{k}", res.scenario_ps[k], money)
             for k in ("bear", "base", "bull") if k in res.scenario_ps]
+    out += [f(f"valuation.dcf_stress_{k}", res.stress_ps[k], money) for k in ("bear", "bull") if k in res.stress_ps]
+    if res.spread and "bear" in res.scenario_ps:
+        for w, tag in (("0", "corr0"), ("0.6", "corr6")):          # 同组相关系数是假设，另给两个取值下的数
+            out += [f(f"valuation.dcf_{k}_{tag}", Decimal(str(round(res.spread["alt"][w][k], 6))), money)
+                    for k in ("bear", "bull")]
     if res.value_per_share_sbc_addback is not None:
         out.append(f("valuation.value_per_share_sbc_addback", res.value_per_share_sbc_addback, money))
     if res.wacc_term is not None:
@@ -959,6 +975,22 @@ def _readback_check(judg: dict, inp: dict, tol: float = 1e-9, code: str = "", ru
     return problems + _readback_opex(judg, inp, tol)
 
 
+def _spread(raw_cal: dict, cal: dict, assumptions, B, V, C) -> dict:
+    """先建一份全部同向的临时工作簿取中性档输入，再逐项算影响与收窄比例（`spread.compute`）。"""
+    import copy
+    import shutil
+    import tempfile
+
+    from ir_agent import spread as SP
+    d = tempfile.mkdtemp(prefix="_spread_")
+    try:
+        p = str(Path(d) / "w.xlsx")
+        B.build(copy.deepcopy(cal), p)
+        return SP.compute(assumptions, raw_cal, V.read_inputs(p), V, C)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def run(code: str, out_dir: str | Path, *, as_of: date,
         ledger: FactLedger | None = None, years: int = HORIZON,
         dirpath: Path | None = None, assumptions=None,
@@ -980,8 +1012,11 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
     cal, notes, stmts = (_calibrate_us(D, C, code, as_of, ledger, years, us_ctx or {}) if us
                          else _calibrate(D, C, code, as_of, ledger, years, annual_url, industry))
 
+    sp_block: dict = {}
+    sp_error = ""
     if assumptions is not None:
         from ir_agent import assume
+        raw_cal = cal
         cal = assume.apply_to(cal, assumptions)
         if assume.has_model(assumptions):
             # **只有方法论预研成功过才有分解式。** 预研失败退回两标量
@@ -1007,14 +1042,28 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
     # 文件名不能含 % —— ashare_verify 会因此拒绝验算。
     name = str(meta.get("name") or code).replace("%", "")
     wb = out / f"{code}_{name}_DCF_{date.today():%Y%m%d}.xlsx"
+    if assumptions is not None:
+        try:
+            sp_block = {**_spread(raw_cal, cal, assumptions, B, V, C), "borrowed": us}
+        except Exception as e:                              # noqa: BLE001 —— 附加层，失败不拖垮点估值，但要写明
+            sp_error = (f"悲观、乐观没有算出（{e.__class__.__name__}: {str(e)[:120]}）—— 只有中性值与压力情形"
+                        "（所有判断项同时最差或最好），不要把压力情形当成悲观、乐观")
+        else:
+            cal["judg"]["spread"] = sp_block
     B.build(cal, str(wb))
 
     fails, dv = V.verify(str(wb))
     sc: dict = {}
     fails += [x[1:] for x in V.verify_all_scenarios(str(wb), quiet=True, values=sc)
               if x[0] != "Base"]
-    scenario_ps = ({k.lower(): Decimal(str(v)) for k, v in sc.items()}
-                   if not fails and set(sc) == {"Bull", "Base", "Bear"} else {})
+    ps3 = ({k.lower(): Decimal(str(v)) for k, v in sc.items()}
+           if not fails and {"Bull", "Base", "Bear"} <= set(sc) else {})
+    scenario_ps, stress_ps = {k: ps3[k] for k in ("bull", "base", "bear") if k in ps3}, {}
+    if ps3 and sp_block:
+        stress_ps = {"bear": ps3["stressbear"], "bull": ps3["stressbull"]}
+    elif ps3 and sp_error:
+        # 没算出收窄比例：工作簿里的三档是全部同向，只能叫压力情形，不能顶着悲观、乐观的名字交出去
+        stress_ps, scenario_ps = {k: ps3[k] for k in ("bear", "bull")}, {"base": ps3["base"]}
 
     inp = V.read_inputs(str(wb))
     rows, _ = V.recompute(inp)
@@ -1030,6 +1079,18 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
         warns = _readback_check(cal["judg"], inp, rule=a_rule) + list(warns)
     if a_doubt:
         warns = [a_doubt] + list(warns)
+    if sp_error:
+        warns = list(warns) + [sp_error]
+    if sp_block.get("reversed"):
+        warns = list(warns) + ["这些判断项的悲观、乐观与每股价值方向相反，请核对填写方向或公式："
+                               + "、".join(sp_block["reversed"])]
+    if assumptions is not None:
+        import json
+
+        from ir_agent import spread as SP
+        (out / "scenario_spread.json").write_text(json.dumps(
+            SP.to_json(sp_block, scenario_ps, stress_ps, money_unit(code), sp_error or ("" if ps3 else "公式引擎验算未通过")),
+            ensure_ascii=False, indent=1), encoding="utf-8")
 
     # 与命令行 --mc 同一顺序：验算通过之后才追加「8_蒙特卡洛」页（见 `_monte_carlo`）。
     mc: dict = {}
@@ -1062,7 +1123,7 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
         anchor_doubt=a_doubt,
         beta=Decimal(str(next(v for k, v in inp["dcf"].items() if k.startswith("Beta（5年")))),
         mc=mc,
-        scenario_ps=scenario_ps,
+        scenario_ps=scenario_ps, stress_ps=stress_ps, spread=(sp_block if ps3 else {}),
         value_per_share_sbc_addback=(_sbc_addback_ps(str(wb), V) if (us and not fails) else None),
         wacc_term=(Decimal(str(dv["wacc_term"])) if dv.get("wacc_term") is not None else None),
         nonop_fin_net=(Decimal(str(round((cal.get("fin_bridge") or {}).get("net", 0) * 1e8, 2)))
