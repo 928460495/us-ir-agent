@@ -192,6 +192,11 @@ def anchor_interim(itm: dict | None, enabled: bool = True) -> tuple[dict | None,
                                      "cogs_mode", "one_off", "gm_ytd")}}, None
 
 
+def other_cost_hist(resid: list) -> list:
+    """其他经营损益 / 营收（收益为正）→ 其他经营费用率（费用为正），与研发、销售管理费用率同向。"""
+    return [None if x is None or not np.isfinite(x) else round(-float(x), 4) for x in resid]
+
+
 RHO_MIN_OBS = 5                    # 少于五个观测的相关系数没有信息量，用 0（2026-12-23）
 
 
@@ -465,7 +470,9 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
                              "研发费用率": [round(float(x), 4) if np.isfinite(x) else None
                                         for x in R("研发费用")],
                              "销售及管理费用率": [round(float(x), 4) if np.isfinite(x) else None
-                                             for x in sga_hist]}),
+                                             for x in sga_hist],
+                             "其他经营费用率": other_cost_hist(resid_hist)},
+                  other_op_detail=D.other_op_detail(g, ends)),
         dcf=dict(rf=rf, erp=(geo["erp"] if geo["ok"] else erp_i["erp"]), beta=beta5, kd=kdinfo["kd"], wd=round(wd, 4),
                  # 终值税率用【合并边际税率】而非联邦法定税率：
                  # 21%（联邦）+ 5%（州加权）×(1 − 21%) = 24.95% ≈ 25%。

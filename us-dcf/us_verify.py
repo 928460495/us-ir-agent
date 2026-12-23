@@ -189,7 +189,7 @@ def read_inputs(path: str) -> dict:
           "归母权益", "夹层权益", "期初研发资本（Damodaran）",
           "基期营业收入", "摊薄股数（百万股）", "现价（美元）"]}
     gen = {k: float(g(k)) for k in
-           ["其他经营损益 / 营收", "有效所得税率",
+           ["有效所得税率",
             "少数股东损益占比", "其他流动资产 / 营收", "其他流动负债 / 营收",
             "应收周转天数 DSO", "存货周转天数 DIO", "应付周转天数 DPO",
             "折旧率（占期初固定资产净额）", "无形摊销 / 营收", "有息负债利率", "现金收益率",
@@ -226,6 +226,15 @@ def read_inputs(path: str) -> dict:
                   capex=path3("资本开支 / 营收", nj), sbc=path3("SBC / 营收", nj))
     st = dict(gm=steady("稳态毛利率"), rd=steady("稳态 研发费用 / 营收"),
               sga=steady("稳态 销售及管理费用 / 营收")) if nj < ny else {}
+    # 其他经营费用（2026-12-23 起逐年判断）：旧工作簿只有一个「其他经营损益 / 营收」（收益为正），各年同值
+    try:
+        judged["oth"] = path3("其他经营费用 / 营收", nj)
+        oth_st = steady("稳态 其他经营费用 / 营收") if nj < ny else None
+    except KeyError:
+        oth_st = -float(g("其他经营损益 / 营收"))
+        judged["oth"] = [oth_st] * nj
+    if nj < ny:
+        st["oth"] = oth_st
     it = None
     try:
         sw = float(g("锚定开关"))
@@ -262,6 +271,11 @@ def read_inputs(path: str) -> dict:
             it = dict(sw=sw, k=q["k"], rev=sum(cur_r), cogs=sum(cur_c),
                       fy_rev=q["fy_rev"], fy_cogs=fy_cogs,
                       cogs_mode=calc if mode is None else mode, cogs_mode_calc=calc)
+            try:
+                it["oth_cost"] = float(g("已公布季度其他经营费用合计"))
+                it["oth_rev"] = float(g("已公布季度营业收入合计"))
+            except KeyError:
+                pass
     inp = dict(hdr=hdr, nh=nh, ny=ny, nj=nj, o=o, gen=gen, dcf=dcf, fin=fin, dg=dg, dm=dm, it=it,
                judged=judged, steady=st)
     # 生效路径（展示与兼容旧调用方用）。重算一律经 expand_paths —— 改永续 g 时过渡期跟着变
@@ -270,6 +284,13 @@ def read_inputs(path: str) -> dict:
     dm_ = _rowmap(wb["5_DCF"]) if "5_DCF" in wb.sheetnames else {}
     inp["rd_nopat"] = any(str(k).startswith("调整后 NOPAT") for k in dm_)
     return inp
+
+
+def first_year_other(it: dict | None, judged: float) -> float:
+    """首年其他经营费用率：已公布季度用实际，其余季度用判断值。没有锚定或没有季度明细时就是判断值。"""
+    if not (it and it["sw"] == 1 and it.get("fy_rev") and "oth_cost" in it):
+        return judged
+    return (it["oth_cost"] + judged * (it["fy_rev"] - it["oth_rev"])) / it["fy_rev"]
 
 
 def expand_paths(inp: dict) -> dict:
@@ -294,6 +315,7 @@ def expand_paths(inp: dict) -> dict:
     return dict(growth=[x + dg for x in fade(src["growth"], g)],
                 gm=[x + dm for x in fade(src["gm"], st.get("gm"))],
                 rd=fade(src["rd"], st.get("rd")), sga=fade(src["sga"], st.get("sga")),
+                oth=fade(src["oth"], st.get("oth")),
                 capex=fade(src["capex"], None), sbc=fade(src["sbc"], None))
 
 
@@ -316,11 +338,12 @@ def recompute(inp: dict):
         fy_rev, fy_cogs = IT["fy_rev"], IT["fy_cogs"]
         growth[0] = fy_rev / src["基期营业收入"] - 1
         gmp[0] = 1 - fy_cogs / fy_rev
+    oth = [first_year_other(IT, full["oth"][0])] + list(full["oth"][1:])
     for i in range(ny):
         rev = rev * (1 + growth[i]); cogs = rev * (1 - gmp[i])
         gp = rev - cogs
         rd = rev * full["rd"][i]; sga = rev * full["sga"][i]
-        oo = rev * G["其他经营损益 / 营收"]
+        oo = -rev * oth[i]
         ebit = gp - rd - sga + oo
         ie = (o["std"] + o["cur"] + o["ltd"]) * G["有息负债利率"]
         ii = (o["cash"] + o["sti"]) * G["现金收益率"]

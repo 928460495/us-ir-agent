@@ -449,6 +449,8 @@ class AssumptionSet:
     # 非空：三档首年一律取它，清单、审核事实、judg 与模型同一个数。派生量，不进 JSON ——
     # 第③步由 check() 按 anchor 算，第④步由 apply_to 按当时的 cal 再算（同源 anchored_year1）。
     anchor_y1: tuple | None = None
+    # 首年剩余季度检查的输入（中期锚定 + 其他经营费用逐季明细，仅美股）。派生量，不进 JSON。
+    year1_cal: dict | None = None
     # 分解模式：首年因子按真实判断填，合成与锚定值对不上时填写者写的「锚定说明」（#3，2026-12-02）。
     # 代码把偏差连同这句交审核者，不要求因子凑出锚定值。
     anchor_explain: str = ""
@@ -1142,6 +1144,9 @@ def anchor_from_cal(cal: dict) -> dict | None:
            "gm_ytd": it.get("gm_ytd"), "cur_src": list(it.get("cur_src") or [])}
     for key in ("q_prev_rev", "q_prev_cogs", "q_cur_rev", "q_cur_cogs"):
         out[key] = list(it.get(key) or [])
+    detail = (cal.get("judg") or {}).get("other_op_detail")
+    if detail:                                   # 仅美股：首年剩余季度检查用（opex_judg.year1_problem）
+        out["year1_cal"] = {"interim": {k: out[k] for k in ("fy_rev", "fy_cogs")}, "judg": {"other_op_detail": detail}}
     return out
 
 
@@ -1921,6 +1926,7 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
     """
     facts = Facts(problems=list(a.read_notes))
     a.anchor_y1 = anchor_y1_of(anchor)
+    a.year1_cal = (anchor or {}).get("year1_cal")
     model = as_model(decomps)
     if model is not None:
         a.model = model

@@ -1047,6 +1047,96 @@ def interim_block(g: dict, ends: list[str], press_release_html: str | None = Non
                 implied_fy=round(rev_i / share, 2) if share else None)
 
 
+# 单独披露的、常为一次性的经营项目：名称 → 标签。只作证据给判断者看，不参与计算（各项之间可能重叠）
+NAMED_ITEMS = {
+    "重组费用": ["RestructuringCharges", "RestructuringAndRelatedCostIncurredCost"],
+    "资产减值": ["AssetImpairmentCharges"],
+    "无形资产减值": ["ImpairmentOfIntangibleAssetsExcludingGoodwill",
+                 "ImpairmentOfIntangibleAssetsIndefinitelivedExcludingGoodwill"],
+    "商誉减值": ["GoodwillImpairmentLoss"],
+    "长期资产减值": ["ImpairmentOfLongLivedAssetsHeldForUse"],
+    "诉讼与和解": ["LitigationSettlementExpense", "GainLossRelatedToLitigationSettlement"],
+    "或有对价变动": ["BusinessCombinationContingentConsiderationArrangementsChangeInAmountOfContingentConsiderationLiability1"],
+    "并购相关费用": ["BusinessCombinationAcquisitionRelatedCosts"],
+    "并购终止费用": ["BusinessCombinationTerminationFee"],
+    "出售业务损益": ["GainLossOnSaleOfBusiness", "GainLossOnDispositionOfAssets1"],
+    "无形资产摊销": ["AmortizationOfIntangibleAssets"],
+    "其他经营费用（公司合计行）": ["OtherCostAndExpenseOperating", "OtherOperatingIncomeExpenseNet"],
+}
+
+
+def _ytd_fact(g: dict, tags: list[str], last: str) -> float | None:
+    """最新年报之后、自财年起点累计的最新一期数（10-Q 年初至今列），百万美元。"""
+    start, best = dt.date.fromisoformat(last) + dt.timedelta(days=1), None
+    for t in tags:
+        for x in g.get(t, {}).get("units", {}).get("USD", []):
+            if x.get("start") and x.get("form", "").startswith("10-Q") and x["end"] > last \
+                    and abs((dt.date.fromisoformat(x["start"]) - start).days) <= _QTOL:
+                k = (x["end"], x.get("filed", ""))
+                if best is None or k > best[0]:
+                    best = (k, x["val"] / MN)
+        if best:
+            return best[1]
+    return None
+
+
+def other_op_detail(g: dict, ends: list[str]) -> dict:
+    """其他经营费用（毛利 − 研发 − 销售管理 − 经营利润，正数 = 费用）的逐季明细，百万美元。
+
+    `n/rev/cost/ebit`：本年从第一季起连续公布的季数与合计；`rem_hist`：往年「剩余季度经营利润率 − 同期
+    已公布利润率」，供首年剩余季度检查；`named`：文件里单独披露的项目。缺任一科目的季度不猜，留空。"""
+    parts = {k: (_quarter_facts(g, TAGS_IS[k]), series(g, TAGS_IS[k]))
+             for k in ("营业收入", "营业成本", "经营利润", "研发费用", "销售及管理费用", "销售费用", "管理费用")}
+
+    def fiscal(lo: str, hi: str | None) -> list[dict | None]:
+        day0 = dt.date.fromisoformat(lo) + dt.timedelta(days=1)
+        q = {k: _by_position({p: v for p, v in f.items() if p[1] > lo and (hi is None or p[1] <= hi)}, day0)
+             for k, (f, _) in parts.items()}
+        if hi:                                   # 第四季 = 全年 − 前三季（公司不为第四季度单报 10-Q）
+            for k, (_, ann) in parts.items():
+                if q[k][3] is None and ann.get(hi) is not None and None not in q[k][:3]:
+                    q[k][3] = ann[hi] - sum(q[k][:3])
+        ref = hi or lo                           # 年报里有的科目，季度缺了就不算；年报里没有的按 0
+        opt = lambda k, i: q[k][i] if q[k][i] is not None else (None if parts[k][1].get(ref) else 0.0)
+        out = []
+        for i in range(4):
+            sga = q["销售及管理费用"][i]
+            if sga is None:
+                a, b = opt("销售费用", i), opt("管理费用", i)
+                sga = None if a is None or b is None or parts["销售及管理费用"][1].get(ref) else a + b
+            v = [q["营业收入"][i], q["营业成本"][i], opt("研发费用", i), sga, q["经营利润"][i]]
+            out.append(None if None in v else dict(label=f"Q{i + 1}", rev=v[0], ebit=v[4],
+                                                   cost=v[0] - v[1] - v[2] - v[3] - v[4]))
+        return out
+
+    last = ends[-1]
+    cur = []
+    for x in fiscal(last, None)[:3]:
+        if x is None:
+            break
+        cur.append(x)
+    n = len(cur)
+    rem = []
+    for lo, hi in zip(ends, ends[1:]):
+        qs = fiscal(lo, hi)
+        rv, eb = parts["营业收入"][1].get(hi), parts["经营利润"][1].get(hi)
+        if n and None not in qs[:n] and rv and eb is not None:
+            r0, e0 = sum(x["rev"] for x in qs[:n]), sum(x["ebit"] for x in qs[:n])
+            if r0 > 0 and rv > r0:
+                rem.append((hi, (eb - e0) / (rv - r0) - e0 / r0))
+    named = []
+    for name, tags in NAMED_ITEMS.items():
+        h = series(g, tags)
+        hist = {e: float(h[e]) for e in ends if h.get(e)}
+        ytd = _ytd_fact(g, tags, last)
+        if hist or ytd:
+            named.append(dict(name=name, hist=hist, ytd=ytd))
+    return dict(n=n, rev=sum(x["rev"] for x in cur), cost=sum(x["cost"] for x in cur),
+                ebit=sum(x["ebit"] for x in cur), quarters=cur,
+                prev_quarters=[x for x in fiscal(ends[-2], last) if x] if len(ends) >= 2 else [],
+                named=named, rem_hist=rem)
+
+
 # ============================================================
 # 国别风险溢价 + 收入地域加权 ERP
 # ============================================================

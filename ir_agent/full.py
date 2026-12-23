@@ -3257,6 +3257,11 @@ def _require_opex(a, path) -> None:
     if not a.opex_rows or not a.steady_rows:
         raise SystemExit(f"{path} 里没有费用率或稳态值 —— 请重跑第③步（--assume）补填，"
                          "或按 assumptions.md 的格式在 assumptions.json 里补上 opex_rows / steady_rows。")
+    from ir_agent.opex_judg import missing_items
+    lack = missing_items(a)
+    if lack:
+        raise SystemExit(f"{path} 缺 {'、'.join(lack)} —— 这份判断项是旧版本填的，请重跑第③步（--assume），"
+                         "由 AI 补填、审核后重新签字（不会用历史均值顶替）。")
 
 
 def _year1_note(a, ledger, as_of, anchor) -> str:

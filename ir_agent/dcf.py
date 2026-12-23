@@ -865,7 +865,8 @@ def _anchor_note(judg: dict, inp: dict, rule: str = "") -> str:
               "——但待核实清单、终端与研报都是按批准值讲的，这个差异必须让人看见")
 
 
-_OPEX_KEY = {"研发费用率": "rd", "销售及管理费用率": "sga", "销售费用率": "sell", "管理费用率": "admin"}
+_OPEX_KEY = {"研发费用率": "rd", "销售及管理费用率": "sga", "销售费用率": "sell", "管理费用率": "admin",
+             "其他经营费用率": "oth"}
 
 
 def _readback_opex(judg: dict, inp: dict, tol: float) -> list[str]:

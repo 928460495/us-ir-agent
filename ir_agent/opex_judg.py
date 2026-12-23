@@ -14,12 +14,13 @@ PLTR 2026-11-16：费用率取近 3 年均值、不经判断 —— 销售及管
 from __future__ import annotations
 
 OPEX_ITEMS: dict[str, tuple[str, ...]] = {
-    "us": ("研发费用率", "销售及管理费用率"),
+    "us": ("研发费用率", "销售及管理费用率", "其他经营费用率"),
     "cn": ("销售费用率", "管理费用率", "研发费用率"),
 }
 JUDGED_YEARS = 5
 ROIC_PREMIUM = "终值ROIC溢价"
 STEADY_GM = "稳态毛利率"
+OTHER = "其他经营费用率"                # 毛利 − 研发 − 销售管理 − 经营利润；重组、减值、和解等（仅美股，2026-12-23）
 
 
 def steady_items(market: str) -> tuple[str, ...]:
@@ -125,6 +126,10 @@ def check(a) -> tuple[list[str], list[str]]:
     for item in steady_items(market):
         if item not in got:
             blocking.append(f"缺 {item}（稳态值，第 6–10 年过渡期收敛的目标）")
+    if market == "us":
+        fatal, soft = _year1_check(a)
+        blocking += [f"首年费用率不可能成立：{fatal}"] if fatal else []
+        problems += soft
     for r in list(a.opex_rows) + list(a.steady_rows):
         item = r.driver.split(":", 1)[1]
         where = item if r.year == 0 else f"{item} 第 {r.year} 年"
@@ -138,6 +143,36 @@ def check(a) -> tuple[list[str], list[str]]:
             problems.append(f"{ROIC_PREMIUM}不应为负（{r.bear} / {r.base} / {r.bull}）：成熟后 ROIC 低于 WACC "
                             "时增长不创造价值，应给 0 或正数")
     return blocking, problems
+
+
+def missing_items(a) -> list[str]:
+    """判断项文件里缺的费用率与稳态科目（旧文件没有「其他经营费用率」）。"""
+    have = {r.driver.split(":", 1)[1] for r in list(a.opex_rows) + list(a.steady_rows)}
+    return [x for x in OPEX_ITEMS.get(a.market, ()) + (steady_items(a.market) if a.market in OPEX_ITEMS else ())
+            if x not in have]
+
+
+def year1_problem(cal: dict, *, sga: float, rd: float, other: float) -> str:
+    """首年全年减去已公布季度，剩余季度的经营利润率是否可能（`us-dcf/input_checks`）。可能时返回空串。"""
+    it, d = (cal or {}).get("interim") or {}, ((cal or {}).get("judg") or {}).get("other_op_detail") or {}
+    if not (it.get("fy_rev") and it.get("fy_cogs") is not None and d.get("n")):
+        return ""
+    from ir_agent.sources.edgar_facts import _load_shared
+    fy = float(it["fy_rev"])
+    ebit = fy - float(it["fy_cogs"]) - fy * (rd + sga) - (d["cost"] + other * (fy - d["rev"]))
+    return _load_shared("input_checks").year1_remainder(
+        fy_rev=fy, fy_ebit=ebit, ytd_rev=d["rev"], ytd_ebit=d["ebit"], past=d.get("rem_hist") or [])
+
+
+def _year1_check(a) -> tuple[str, list[str]]:
+    """(中性档不可能的理由, 悲观/乐观档的疑点)。"""
+    cal = getattr(a, "year1_cal", None)
+    y1 = {row_label(r): r for r in a.opex_rows if r.year == 1}
+    if not cal or not all(x in y1 for x in OPEX_ITEMS["us"]):
+        return "", []
+    got = {c: year1_problem(cal, rd=float(getattr(y1["研发费用率"], c)), sga=float(getattr(y1["销售及管理费用率"], c)),
+                            other=float(getattr(y1[OTHER], c))) for c in ("base", "bear", "bull")}
+    return got["base"], [f"{n}档{got[c]}" for c, n in (("bear", "悲观"), ("bull", "乐观")) if got[c]]
 
 
 def judg_block(a) -> dict:
@@ -211,6 +246,30 @@ def history_lines(market: str, judg: dict) -> list[str]:
     return out
 
 
+def other_op_lines(judg: dict) -> list[str]:
+    """「其他经营费用率」的证据：今年与去年各季、文件里点名的项目，以及一次性 / 经常性怎么分。"""
+    d = (judg or {}).get("other_op_detail") or {}
+    q = lambda xs: "、".join(f"{x['label']} {x['cost']:,.0f}（营收的 {x['cost'] / x['rev']:.1%}）" for x in xs if x["rev"])
+    out = ["", f"**{OTHER}**（美股报表里毛利减去研发、销售管理之后，到经营利润之间的其余费用：重组、减值、诉讼和解、"
+               "并购对价变动等；正数 = 费用，负数 = 收益）。金额单位百万美元："]
+    if d.get("prev_quarters"):
+        out.append(f"  - 上一年各季：{q(d['prev_quarters'])}")
+    if d.get("quarters"):
+        out.append(f"  - 今年已公布：{q(d['quarters'])}；合计 {d['cost']:,.0f} / 营收 {d['rev']:,.0f} = {d['cost'] / d['rev']:.1%}")
+    for x in d.get("named") or []:
+        hist = "、".join(f"{e[:4]} 年 {v:,.0f}" for e, v in sorted(x["hist"].items()))
+        ytd = f"今年至今 {x['ytd']:,.0f}" if x.get("ytd") is not None else ""
+        out.append(f"  - 文件点名：{x['name']}：" + "；".join(t for t in (hist, ytd) if t))
+    out += [
+        "  - 点名项目之间可能重叠，有的记在成本或销售管理费用里，不要直接相加。",
+        "  - 先把上面的数分成**一次性**（某年的大额减值、并购对价重估、单笔和解）与**经常性**（几乎每年都有的重组与小额"
+        "减值），只按经常性部分给第 1–5 年与稳态；理由里写清哪些算一次性、为什么今后不会再有。",
+        "  - 不要取历史均值，也不要没有理由地填 0：历史上每年都有的费用，写 0 要说明为什么停止。",
+        "  - 第 1 年：已公布季度用实际数（代码处理），你填的第 1 年数值**只用于剩余季度**。",
+    ]
+    return out
+
+
 def prompt_section(market: str, judg: dict) -> str:
     items = OPEX_ITEMS[market]
     steady = steady_items(market)
@@ -221,6 +280,7 @@ def prompt_section(market: str, judg: dict) -> str:
         "**看趋势，不要简单取均值**：近 3 年均值在费用率单向变化的公司身上会抹掉经营杠杆"
         "（或掩盖费用率回升）。",
         *history_lines(market, judg),
+        *(other_op_lines(judg) if OTHER in items else []),
         "",
         f"稳态值（各一行，年份写「稳态」）：{'、'.join(steady)}。第 6–10 年是过渡期，代码按规则把"
         "增速线性回落到永续增长率、把毛利率与各费用率线性收敛到你给的稳态值 —— **你不用填第 6–10 年**。"
@@ -236,7 +296,7 @@ def prompt_section(market: str, judg: dict) -> str:
 
 
 def margin_lines(a, gm_by_case: dict, judg: dict | None = None) -> list[str]:
-    """【营业利润率】三档逐年 = 毛利率 − Σ费用率（不含代码校准的其他经营损益）；稳态同式。
+    """【营业利润率】三档逐年 = 毛利率 − Σ费用率（美股含其他经营费用率，A 股不含其他经营损益）；稳态同式。
 
     `gm_by_case`：{"bear"|"base"|"bull": [第1..5年毛利率]}。"""
     if not a.opex_rows:
@@ -251,7 +311,7 @@ def margin_lines(a, gm_by_case: dict, judg: dict | None = None) -> list[str]:
     elif a.market == "cn":
         head = "（毛利率 − 各费用率，悲观 / 中性 / 乐观；未扣税金及附加，建模另扣；不含其他经营损益）"
     else:
-        head = "（毛利率 − 各费用率，悲观 / 中性 / 乐观；不含其他经营损益）"
+        head = "（毛利率 − 各费用率，悲观 / 中性 / 乐观；第1年按判断值，未并入已公布季度的其他经营费用实际数）"
     out = ["", "【营业利润率】" + head]
     for y in sorted(by):
         vals = []

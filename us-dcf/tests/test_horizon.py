@@ -69,8 +69,8 @@ def test_写入费用率判断项三档(built):
 
 def test_过渡期线性收敛到稳态_两个方向():
     up = V.expand_paths(dict(nj=5, ny=10, growth=[.3, .25, .2, .15, .1], gm=[.40] * 5,
-                             rd=[.10] * 5, sga=[.20] * 5, capex=[.05] * 5, sbc=[.01] * 5,
-                             steady=dict(gm=.45, rd=.06, sga=.30), g=.03))
+                             rd=[.10] * 5, sga=[.20] * 5, capex=[.05] * 5, sbc=[.01] * 5, oth=[.02] * 5,
+                             steady=dict(gm=.45, rd=.06, sga=.30, oth=.01), g=.03))
     assert [round(x, 4) for x in up["gm"][4:]] == [.40, .41, .42, .43, .44, .45]
     assert [round(x, 4) for x in up["rd"][5:]] == [.092, .084, .076, .068, .06]       # 下降
     assert [round(x, 4) for x in up["sga"][5:]] == [.22, .24, .26, .28, .30]          # 上升

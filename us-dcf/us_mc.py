@@ -144,7 +144,7 @@ def simulate(inp: dict, P: dict) -> dict:
     rej_detail = dict(增速与毛利率=rej_gm, Beta=rej_b, 有效税率=rej_t,
                       资本开支=rej_c, 永续g=rej_g)
 
-    oth = G["其他经营损益 / 营收"]
+    oth = [V.first_year_other(IT, full["oth"][0])] + list(full["oth"][1:])
     life = D["研发摊销年限（年）"] or 1
     sbc_on = 1.0 if D["SBC 加回开关（0=费用化 1=加回）"] == 1 else 0.0
 
@@ -164,7 +164,7 @@ def simulate(inp: dict, P: dict) -> dict:
         else:
             rev = rev * (1 + g_live[t] + dg + eg[t])
             cogs = rev * (1 - (m_live[t] + dm + em[t]))
-        ebit = rev - cogs - rev * (rd_live[t] + sg_live[t]) + rev * oth
+        ebit = rev - cogs - rev * (rd_live[t] + sg_live[t] + oth[t])
         dep = ppe * G["折旧率（占期初固定资产净额）"]
         amt = rev * G["无形摊销 / 营收"]
         fcx = (F["募资投向 — 资本开支"] / 3

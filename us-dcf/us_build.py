@@ -254,7 +254,9 @@ def _erp_note(cal: dict) -> str:
 # 判断项覆盖的年数；其后为过渡期（spec 2026-11-16：第 6–10 年按规则向稳态收敛，工作簿里是活公式）
 JUDGED_YEARS = 5
 # ir-agent 判断项（opex_judg）的中文科目名 → 工作簿行标签
-OPEX_LABEL = {"研发费用率": "研发费用 / 营收", "销售及管理费用率": "销售及管理费用 / 营收"}
+OPEX_LABEL = {"研发费用率": "研发费用 / 营收", "销售及管理费用率": "销售及管理费用 / 营收",
+              "其他经营费用率": "其他经营费用 / 营收"}
+OTH_COST, OTH_REV = "已公布季度其他经营费用合计", "已公布季度营业收入合计（与上行同季）"
 
 
 def build(cal: dict, path: str) -> dict:
@@ -334,6 +336,9 @@ def build(cal: dict, path: str) -> dict:
     # 过渡期公式与终值引用这一区。来源：ir-agent 第③步判断项（AI 填、审核者审、人签）；
     # 没有判断项时用校准值（毛利率近 3 年均值、费用率近 3 年均值、ROIC 溢价 3%）。
     ST = JU.get("steady") or {}
+    # 其他经营费用（费用为正）。没有判断项时退到校准值 —— 只有直接运行本目录的命令行会走到；
+    # ir_agent 建模前要求判断项里有这一项（full._require_opex）
+    DFLT = {"研发费用率": GEN["rd"], "销售及管理费用率": GEN["sga"], "其他经营费用率": -GEN["other_op"]}
     r = sec(r, "二、稳态与终值（过渡期收敛的目标；Damodaran：成熟后利润率向同业成熟水平收敛、Beta 向 1）")
     for i, t in enumerate(["稳态项", "Bull", "Base", "Bear", "生效值"]):
         cc = ws.cell(r, i + 1, t); cc.font = F_COL; cc.fill = P_B
@@ -344,6 +349,8 @@ def build(cal: dict, path: str) -> dict:
             ("稳态毛利率", "稳态毛利率", JU["gm_stats"][0], "公司成熟后的长期毛利率，参照同业成熟公司"),
             ("稳态 研发费用 / 营收", "稳态研发费用率", GEN["rd"], "成熟后的研发费用率"),
             ("稳态 销售及管理费用 / 营收", "稳态销售及管理费用率", GEN["sga"], "成熟后的销售及管理费用率"),
+            ("稳态 其他经营费用 / 营收", "稳态其他经营费用率", DFLT["其他经营费用率"],
+             "成熟后每年仍会发生的重组、减值、和解等；一次性的不计入"),
             ("终值 ROIC 收敛溢价（三档）", "终值ROIC溢价", 0.03,
              "成熟后 ROIC 超出 WACC 的部分 —— 护城河越宽越高；过高等于把超额回报永续化")):
         v = ST.get(key)
@@ -409,7 +416,7 @@ def build(cal: dict, path: str) -> dict:
     for item, lbl in OPEX_LABEL.items():
         OPEX_ROW[lbl] = r
         hist = OH.get(item) or []
-        r = band(r, [f"{y} {lbl}" for y in YE], [GEN["rd" if item == "研发费用率" else "sga"]], PCT,
+        r = band(r, [f"{y} {lbl}" for y in YE], [round(DFLT[item], 6)], PCT2 if item == "其他经营费用率" else PCT,
                  (f"历史 {'／'.join(f'{x:.1%}' for x in hist if x is not None)}｜" if hist else "")
                  + "第③步判断项（未给时用近3年均值）", OPS.get(item),
                  target=lambda L, lbl=lbl: f"{L}${STR['稳态 ' + lbl]}")
@@ -494,6 +501,10 @@ def build(cal: dict, path: str) -> dict:
             c = ws.cell(r, 2, f"=({'+'.join(f'B{x}' for x in cur)})+{yoy}")
             c.font = Font(bold=True, size=10); c.number_format = NUM
             IT_ROWS[f"fy_{tag}"] = r; r += 1
+        OD = JU.get("other_op_detail") or {}
+        if OD.get("n"):
+            IT_ROWS[OTH_COST] = qrow(OTH_COST, OD["cost"], f"本年前 {OD['n']} 季实际：毛利 − 研发 − 销售管理 − 经营利润")
+            IT_ROWS[OTH_REV] = qrow(OTH_REV, OD["rev"], "首年其他经营费用 = 已公布实际 + 判断的费用率 × 其余季度营收")
         if IT.get("pr_note"):
             ws.cell(r, 1, f"注：{IT['pr_note']}").font = Font(size=9, color=GREY); r += 1
         if IT.get("implied_fy"):
@@ -510,9 +521,6 @@ def build(cal: dict, path: str) -> dict:
 
     r = sec(r, "四、自动校准假设（从历史推导；可覆盖）")
     GEN_SPEC = [
-        ("其他经营损益 / 营收", GEN["other_op"], PCT2,
-         "残差项：令重建的经营利润【精确】等于报表 Operating Income。"
-         "重组、减值、诉讼和解等未被上面几项捕捉的科目都落在这里，不会凭空消失"),
         ("有效所得税率", GEN["tax"], PCT, "近3年 所得税/税前利润，夹于 5%–35%"),
         ("少数股东损益占比", GEN["mi_share"], PCT, "最近年报实际"),
         ("其他流动资产 / 营收", GEN["ocap"], PCT, "近3年均值"),
@@ -743,6 +751,10 @@ def build(cal: dict, path: str) -> dict:
                 ws.cell(rr, cc_).font = Font(color=GREY, size=10, italic=True)
             ws.cell(rr, 6, "⚠ 锚定开启时本行输入不生效 —— 生效值由已披露季度反推（见上方第三节）"
                     ).font = Font(size=9, color=RED)
+        if IT_ROWS.get(OTH_COST):
+            o1 = OPEX_ROW["其他经营费用 / 营收"]; pick = f"CHOOSE($B${SCEN},B{o1},C{o1},D{o1})"
+            fy = f"B{IT_ROWS['fy_rev']}"
+            ws.cell(o1, 5).value = (f"=IF($B${SW}=1,(B{IT_ROWS[OTH_COST]}+{pick}*({fy}-B{IT_ROWS[OTH_REV]}))/{fy},{pick})")
     cal["_rows"] = dict(SCEN=SCEN, G_ROW=G_ROW, M_ROW=M_ROW, CX_ROW=CX_ROW, SB_ROW=SB_ROW, IT=IT_ROWS,
                         OPEX_ROW=OPEX_ROW, STR=STR, NJ=NJ,
                         GR=GR, OR_=OR_, DR=DR, FN=FN, DG=DG_ROW, DM=DM_ROW,
@@ -852,8 +864,8 @@ def _statements(wb, cal, path):
     emit(wi, RSG, "SG&A 销售及管理费用", sgah,
          lambda c, i: f"={c}{RV}*{A}!$E${R['OPEX_ROW']['销售及管理费用 / 营收']+i}")
     emit(wi, ROO, "Other operating 其他经营损益", [None] * NH,
-         lambda c, i: f"={c}{RV}*{A}!$B${GR['其他经营损益 / 营收']}", NUM, False,
-         "残差项：令重建的经营利润精确等于报表 Operating Income")
+         lambda c, i: f"=-{c}{RV}*{A}!$E${R['OPEX_ROW']['其他经营费用 / 营收']+i}", NUM, False,
+         "重组、减值、和解等（负数 = 费用）；第③步逐年判断，首年已公布季度用实际")
     emit(wi, REBIT, "Operating income (EBIT) 经营利润", hrow(INC, "经营利润"),
          lambda c, i: f"={c}{RGP}-{c}{RRD}-{c}{RSG}+{c}{ROO}", NUM, True,
          "US GAAP 的 Operating Income 本来就在利息之前，直接就是 EBIT，"
@@ -1331,7 +1343,7 @@ def _engine(wb, cal, D_):
     R = cal["_rows"]
     GR, OR_, DR = R["GR"], R["OR_"], R["DR"]
     NY = R["NY"]; G_ROW, M_ROW, CX_ROW, SB_ROW = R["G_ROW"], R["M_ROW"], R["CX_ROW"], R["SB_ROW"]
-    RDR, SGR = R["OPEX_ROW"]["研发费用 / 营收"], R["OPEX_ROW"]["销售及管理费用 / 营收"]
+    RDR, SGR, OTR = (R["OPEX_ROW"][x + " / 营收"] for x in ("研发费用", "销售及管理费用", "其他经营费用"))
     NJ = R["NJ"]
     A = "'1_Assumptions'"; DS = "'5_DCF'"
     w = wb.create_sheet("6_Engine"); w.sheet_properties.tabColor = "7F7F7F"
@@ -1356,7 +1368,6 @@ def _engine(wb, cal, D_):
         ("其他非流动资产净额", f"={OO('其他非流动资产')}-{OO('其他非流动负债')}"),
         ("期初 NWC", f"={OO('应收账款')}+{OO('存货')}+{OO('其他流动资产')}"
                      f"-{OO('应付账款')}-{OO('其他流动负债')}"),
-        ("其他经营损益率", f"={G('其他经营损益 / 营收')}"),
         ("折旧率", f"={G('折旧率（占期初固定资产净额）')}"),
         ("无形摊销率", f"={G('无形摊销 / 营收')}"),
         ("有效税率", f"={G('有效所得税率')}"),
@@ -1469,8 +1480,7 @@ def _engine(wb, cal, D_):
                     w[f"{yc(t,0)}{r}"] = f"={p_rev}*(1+{gexp(t)})"
                     w[f"{yc(t,1)}{r}"] = f"={yc(t,0)}{r}*(1-{gmexp(t)})"
                     w[f"{yc(t,2)}{r}"] = (f"={yc(t,0)}{r}-{yc(t,1)}{r}"
-                                          f"-{yc(t,0)}{r}*({A}!$E${RDR+t-1}+{A}!$E${SGR+t-1})"
-                                          f"+{yc(t,0)}{r}*$B${AR['其他经营损益率']}")
+                                          f"-{yc(t,0)}{r}*({A}!$E${RDR+t-1}+{A}!$E${SGR+t-1}+{A}!$E${OTR+t-1})")
                     w[f"{yc(t,3)}{r}"] = f"={p_ppe}*$B${AR['折旧率']}"
                     w[f"{yc(t,4)}{r}"] = f"={yc(t,0)}{r}*{A}!$E${CX_ROW+t-1}"
                     w[f"{yc(t,5)}{r}"] = f"={p_ppe}+{yc(t,4)}{r}-{yc(t,3)}{r}"
