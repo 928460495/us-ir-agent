@@ -58,3 +58,12 @@ def test_期间分红回购_取年初至今最新一期():
 def test_期间分红回购_没有季报时为零并写明():
     v, note = D.paid_since({}, "2025-12-31")
     assert v == 0 and "没有取到" in note
+
+
+def test_核对用的理论倍数用终值折现率(tmp_path):
+    p, _ = _dv(tmp_path, "a.xlsx", roll=0.8)
+    w = load_workbook(p)["5_DCF"]
+    at = {str(w.cell(r, 1).value): r for r in range(1, w.max_row + 1) if w.cell(r, 1).value}
+    r = next(v for k, v in at.items() if k.startswith("理论倍数"))
+    wt = next(v for k, v in at.items() if k.startswith("终值 WACC"))
+    assert f"B{wt}-" in w.cell(r, 2).value

@@ -1281,7 +1281,7 @@ def _dcf_sheet(wb, cal, path):
     XEr = r; r = put(r, "模型隐含的退出 P/E（终值权益 / 终值净利）",
                      f"=(B{TVr}-({A}!B{OR_['短期借款']}+{A}!B{OR_['一年内到期债务']}+{A}!B{OR_['长期债务']}))/B{XPr}",
                      MX, False, "粗略口径：终值 EV 扣基期有息负债。仅作量级对照")
-    TMr = r; r = put(r, "理论倍数 = (1+g)/(WACC − g)", f"=(1+B{GTr})/(B{WCr}-B{GTr})", MX, False,
+    TMr = r; r = put(r, "理论倍数 = (1+g)/(终值 WACC − g)", f"=(1+B{GTr})/(B{WTr}-B{GTr})", MX, False,
                      "课程：资本化率 = 1/倍数 < 折现率；增长越高，两者差距越大")
     r += 1
 
