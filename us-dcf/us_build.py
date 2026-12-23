@@ -263,6 +263,12 @@ JUDGED_YEARS = 5
 OPEX_LABEL = {"研发费用率": "研发费用 / 营收", "销售及管理费用率": "销售及管理费用 / 营收",
               "其他经营费用率": "其他经营费用 / 营收"}
 OTH_COST, OTH_REV = "已公布季度其他经营费用合计", "已公布季度营业收入合计（与上行同季）"
+DAYS_SW = "天数调整（1=采用 0=不采用）"
+DAYS_ROWS = ("去年已公布同季天数合计", "本年已公布季度天数合计", "去年其余季度天数合计", "本年其余季度天数合计")
+
+
+def _more(n: int) -> str:
+    return "天数相同" if not n else f"{'多' if n > 0 else '少'} {abs(n)} 天"
 
 
 def build(cal: dict, path: str) -> dict:
@@ -470,6 +476,22 @@ def build(cal: dict, path: str) -> dict:
         ws.cell(r, 6, cogs_mode_note(IT)).font = Font(size=9, color=RED if IT.get("one_off") else GREY)
         IT_ROWS[MODE_LBL] = MR = r; r += 1
 
+        DY = IT.get("days") or {}
+        if DY.get("show"):
+            # 天数（第二批第 2 项）：默认 0 只提示；1 时其余季度再乘「天数系数」
+            ws.cell(r, 1, DAYS_SW).font = Font(size=10); ws.cell(r, 1).border = BX
+            cc = ws.cell(r, 2, 1 if DY.get("used") else 0); cc.font = F_IN; cc.fill = P_O; cc.number_format = "0"
+            ws.cell(r, 6, f"已公布季度比去年{_more(DY['diff'])}，其余季度{_more(DY['diff_rem'])}（财年截止日按历年规律推算为 {DY['fy_end']}，"
+                          f"以公司公布为准）。首年增速：现在 {DY['growth_now']:.2%}，按天数调整 {DY['growth']:.2%}").font = Font(size=9, color=GREY)
+            IT_ROWS[DAYS_SW] = r; r += 1
+            for lbl, v in zip(DAYS_ROWS, (sum(DY["prev"]), sum(DY["cur"]), DY["prev_rem"], DY["cur_rem"])):
+                ws.cell(r, 1, lbl).font = Font(size=10); ws.cell(r, 1).border = BX
+                cc = ws.cell(r, 2, v); cc.font = F_LNK; cc.number_format = "0"
+                r += 1
+            ws.cell(r, 1, "其余季度天数系数").font = Font(size=10); ws.cell(r, 1).border = BX
+            cc = ws.cell(r, 2, f"=IF(B{r - 5}=1,(B{r - 4}/B{r - 3})*(B{r - 1}/B{r - 2}),1)"); cc.font = F_FX; cc.number_format = "0.0000"
+            IT_ROWS["天数系数"] = r; r += 1
+
         def qrow(lbl, v, note=""):
             nonlocal r
             ws.cell(r, 1, lbl).font = Font(size=10); ws.cell(r, 1).border = BX
@@ -499,6 +521,8 @@ def build(cal: dict, path: str) -> dict:
             cur, prev = P[f"cur_{tag}"], P[f"prev_{tag}"]
             ws.cell(r, 1, f"→ 隐含全年{name}").font = Font(bold=True, size=10)
             yoy = f"({'+'.join(f'B{x}' for x in prev[k:])})*(1+B{IT_ROWS[f'yoy_{tag}']})"
+            if "天数系数" in IT_ROWS:
+                yoy += f"*B{IT_ROWS['天数系数']}"
             if tag == "cogs":
                 # 外推方式=1：未公布部分 = (隐含全年营收 − 已公布营收) × 已公布成本 ÷ 已公布营收
                 cs = "+".join(f"B{x}" for x in cur)

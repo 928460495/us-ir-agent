@@ -881,7 +881,7 @@ QUARTER_DAYS = 365.25 / 4
 _QTOL = 20                 # 季度起止日的容差（天），覆盖 52/53 周财年
 
 
-def _by_position(qf: dict, fy_start: dt.date, nmax: int = 4) -> list:
+def _by_position(qf: dict, fy_start: dt.date, nmax: int = 4, *, dates: bool = False) -> list:
     """单季事实按**期间**对位到财年第 1..nmax 季：第 k 季的起点应在财年起点 + (k−1) 季附近。
     对不上的位置为 None。不按排序位置认 —— 去年缺第二季时，第三季会被当成第二季（审查发现）。"""
     out = [None] * nmax
@@ -890,7 +890,7 @@ def _by_position(qf: dict, fy_start: dt.date, nmax: int = 4) -> list:
         span = (dt.date.fromisoformat(e) - dt.date.fromisoformat(s)).days
         k = round(ds / QUARTER_DAYS) + 1
         if 1 <= k <= nmax and abs(ds - (k - 1) * QUARTER_DAYS) <= _QTOL and 70 <= span <= 110:
-            out[k - 1] = v
+            out[k - 1] = (s, e) if dates else v
     return out
 
 
@@ -985,6 +985,57 @@ def quarter_from_press_release(html: str, prev_rev: float, prev_cogs: float,
     return None, "新闻稿里没有同时含营收与营业成本两行的损益表（营业成本行缺失或叫法不认识），不用"
 
 
+def _last_weekday(y: int, m: int, wd: int) -> dt.date:
+    end = (dt.date(y + (m == 12), m % 12 + 1, 1) - dt.timedelta(days=1))
+    return end - dt.timedelta(days=(end.weekday() - wd) % 7)
+
+
+def _nearest_weekday(y: int, m: int, wd: int) -> dt.date:
+    end = (dt.date(y + (m == 12), m % 12 + 1, 1) - dt.timedelta(days=1))
+    k = (end.weekday() - wd) % 7
+    return end - dt.timedelta(days=k if k <= 3 else k - 7)
+
+
+def next_fy_end(ends: list[str]) -> str | None:
+    """下一个财年截止日，由历年截止日的规律推出：固定日期（月末），或 52/53 周制的「某月最后一个周几」
+    「最接近某月月末的周几」。至少三年且规律对得上每一年才给；两种规律都对得上却推出不同日期时不给。"""
+    ds = [dt.date.fromisoformat(x) for x in ends]
+    if len(ds) < 3:
+        return None
+    last = ds[-1]
+    month_end = lambda d: (d + dt.timedelta(days=1)).day == 1           # noqa: E731
+    if len({d.month for d in ds}) == 1 and (all(map(month_end, ds)) or len({d.day for d in ds}) == 1):
+        nxt = dt.date(last.year + 1, last.month, 1 if month_end(last) else last.day)
+        if month_end(last):
+            nxt = (nxt + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)
+        return nxt.isoformat()
+    if len({d.weekday() for d in ds}) != 1:
+        return None
+    wd, got = last.weekday(), set()
+    for rule in (_last_weekday, _nearest_weekday):
+        for m in {last.month, (last - dt.timedelta(days=15)).month}:
+            # 截止日可能跨到下个月（甚至下一年）头几天：财年按「该月月末」所在的年份认
+            year = lambda d: d.year - (d.month < m and m == 12)          # noqa: E731
+            if all(rule(year(d), m, wd) == d for d in ds):
+                got.add(rule(year(last) + 1, m, wd))
+    return got.pop().isoformat() if len(got) == 1 else None
+
+
+def _days_block(prev: list, cur: list, prev_fy: tuple, ends: list[str]) -> dict | None:
+    """各季天数（起止日期都含）。`prev` / `cur`：按季对位的 (起, 止) 或 None。缺任一季、推不出下一财年截止日时返回 None。"""
+    k, nxt = len(cur), next_fy_end(ends)
+    if not nxt or not 1 <= k <= 3 or None in cur or None in prev[:k]:
+        return None
+    d = dt.date.fromisoformat
+    span = lambda p: (d(p[1]) - d(p[0])).days + 1                       # noqa: E731
+    out = dict(prev=[span(p) for p in prev[:k]], cur=[span(p) for p in cur], fy_end=nxt,
+               prev_rem=(d(prev_fy[1]) - d(prev[k - 1][1])).days, cur_rem=(d(nxt) - d(cur[-1][1])).days)
+    # 起止日期不连续（缺口、重叠）时合计对不上财年天数，不给
+    ok = (sum(out["prev"]) + out["prev_rem"] == (d(prev_fy[1]) - d(prev_fy[0])).days
+          and sum(out["cur"]) + out["cur_rem"] == (d(nxt) - d(prev_fy[1])).days)
+    return out if ok and min(out["prev_rem"], out["cur_rem"]) > 0 else None
+
+
 def interim_block(g: dict, ends: list[str], press_release_html: str | None = None) -> dict | None:
     """年报之后的已披露季度（按期间对位）+ 去年四季，供首年锚定；历史同期占比只作参考。
     年报之后一个季度都没有返回 None；本年已满四季时返回带 skip 原因的块（不截断照常锚定）。"""
@@ -1017,6 +1068,7 @@ def interim_block(g: dict, ends: list[str], press_release_html: str | None = Non
                 qs[3] = ann - sum(qs[:3])          # 公司不为第四季度单报 10-Q：全年 − 前三季
     q_cur_rev, q_cur_cogs = cur_r[:nq], cur_c[:nq]
     cur_src, pr_note, last_end = ["10-Q"] * nq, "", after[-1][1]
+    k0, pr_end = nq, None                          # 天数用：10-Q 的季度数；并入的新闻稿那一季的期末
     if press_release_html:
         # 业绩 8-K 已发、10-Q 未申报的那一季（#2b，2026-12-02）：去年同季列与 XBRL 对上才并入
         if nq >= 3:
@@ -1028,6 +1080,7 @@ def interim_block(g: dict, ends: list[str], press_release_html: str | None = Non
             if pq:
                 q_cur_rev, q_cur_cogs = q_cur_rev + [pq["rev"]], q_cur_cogs + [pq["cogs"]]
                 cur_src.append("8-K"); nq += 1
+                pr_end = pq["end"]
                 last_end = pq["end"] or last_end
             else:
                 pr_note = f"业绩 8-K 那一季未并入：{why}"
@@ -1048,7 +1101,14 @@ def interim_block(g: dict, ends: list[str], press_release_html: str | None = Non
     yoy_fy = None
     if prev_lo and None not in q_prev_rev[:nq] and have and sum(q_prev_rev[:nq]) > 0 and arev.get(prev_hi):
         yoy_fy = arev[prev_hi] * (rev_i / sum(q_prev_rev[:nq]))
-    return dict(n_q=nq, first=after[0][0], last=last_end, cur_src=cur_src, pr_note=pr_note, stable=bool(std is not None and std <= 0.03),
+    days_raw = None                                # 各季天数（第二批第 2 项）：只提示，不改锚定
+    if prev_lo:
+        dp = _by_position(inside(qrev), p_start, dates=True)
+        dc = _by_position({k: v for k, v in qrev.items() if k[1] > last}, cur_start, dates=True)[:k0]
+        if nq > k0:
+            dc.append(((dt.date.fromisoformat(dc[-1][1]) + day).isoformat(), pr_end) if pr_end and dc[-1] else None)
+        days_raw = _days_block(dp, dc, (prev_lo, prev_hi), ends)
+    return dict(n_q=nq, first=after[0][0], last=last_end, cur_src=cur_src, days_raw=days_raw, pr_note=pr_note, stable=bool(std is not None and std <= 0.03),
                 q_prev_rev=q_prev_rev, q_prev_cogs=q_prev_cogs,
                 q_cur_rev=q_cur_rev, q_cur_cogs=q_cur_cogs,
                 implied_fy_yoy=round(yoy_fy, 2) if yoy_fy else None,

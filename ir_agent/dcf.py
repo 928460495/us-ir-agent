@@ -1016,7 +1016,7 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
     sp_error = ""
     if assumptions is not None:
         from ir_agent import assume
-        raw_cal = cal
+        raw_cal = assume.with_days(cal, assumptions)
         cal = assume.apply_to(cal, assumptions)
         if assume.has_model(assumptions):
             # **只有方法论预研成功过才有分解式。** 预研失败退回两标量

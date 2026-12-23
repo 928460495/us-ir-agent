@@ -311,6 +311,12 @@ def to_json(a: "AssumptionSet", **extra) -> dict:
             for k, v in a.base_values.items()}
     if a.anchor_explain:
         out["anchor_explain"] = a.anchor_explain       # 可选键，schema 版本不变
+    if a.disclosed:                                    # 公司已公布事项与逐条对照（网站的对照表用）
+        out["disclosed"] = {**a.disclosed, "rows": a.disclosed_rows}
+        out["gap_reasons"] = a.gap_reasons
+    if a.year1_views:
+        out["year1_views"] = a.year1_views
+        out["days_adjust"] = bool(a.days_adjust)
     return out
 
 
@@ -382,6 +388,13 @@ def from_json(d: dict, code: str = "") -> tuple["AssumptionSet", list[str]]:
         a.opex_rows = [OJ.row_from_dict(x, edits) for x in d.get("opex_rows") or []]
         a.steady_rows = [OJ.row_from_dict(x, edits) for x in d.get("steady_rows") or []]
     a.anchor_explain = str(d.get("anchor_explain") or "")
+    a.disclosed = {k: v for k, v in (d.get("disclosed") or {}).items() if k != "rows"}
+    a.disclosed_rows = list((d.get("disclosed") or {}).get("rows") or [])
+    a.year1_views = d.get("year1_views") or {}
+    a.days_adjust = d.get("days_adjust") in (True, "true", "采用")
+    if a.days_adjust:
+        edits.append("首年天数调整：默认不采用，核实后选择采用")
+    a.gap_reasons = {k: str(v).strip() for k, v in (d.get("gap_reasons") or {}).items() if str(v or "").strip()}
     a.opex_peers = d.get("opex_peers") or {}
     return a, edits
 
@@ -461,6 +474,12 @@ class AssumptionSet:
     # 分解模式：首年因子按真实判断填，合成与锚定值对不上时填写者写的「锚定说明」（#3，2026-12-02）。
     # 代码把偏差连同这句交审核者，不要求因子凑出锚定值。
     anchor_explain: str = ""
+    # 公司已公布事项（`disclosed`，第二批第 2 项）、「差异: 编号 | 理由」、逐条对照（派生量，check() 重算）
+    disclosed: dict = field(default_factory=dict)
+    gap_reasons: dict = field(default_factory=dict)
+    disclosed_rows: list = field(default_factory=list)
+    days_adjust: bool = False                           # 人选了「采用天数调整」（仅美股；默认不采用）
+    year1_views: dict = field(default_factory=dict)     # 首年的另外两种算法 {days, latest_quarter}，只并排
 
     def _m(self) -> FormulaModel | None:
         if self.model is None and self.decomps:
@@ -555,6 +574,11 @@ class AssumptionSet:
             lines += [f"🔎 **{FR.summary_line(self.final)}**", ""]
             if items := FR.item_lines(self.final):
                 lines += items + [""]
+        if (views := year1_view_lines(self)):
+            lines += views + [""]
+        if self.disclosed:
+            from ir_agent import disclosed as DI
+            lines += ["📣 " + x if i == 0 else x for i, x in enumerate(DI.lines(self.disclosed, self.disclosed_rows))] + [""]
         m = self._m()
         if m is not None and not m.legacy:
             lines += self._describe_formula()
@@ -894,6 +918,8 @@ def parse(text: str, years: int,
     """
     from ir_agent import opex_judg as OJ
 
+    from ir_agent import disclosed as DI
+    text, reasons = DI.split_reasons(text)
     explain = anchor_explain_of(text)
     text = "\n".join(x for x in text.splitlines() if not _ANCHOR_EXPLAIN_RE.match(x))
     market = "us" if us else "cn"
@@ -903,7 +929,7 @@ def parse(text: str, years: int,
     a.market = market
     a.opex_rows, a.steady_rows, notes = OJ.parse(mine, market, min(years, OJ.JUDGED_YEARS))
     a.read_notes += notes
-    a.anchor_explain = explain
+    a.anchor_explain, a.gap_reasons = explain, reasons
     return a
 
 
@@ -1159,10 +1185,39 @@ def anchor_from_cal(cal: dict) -> dict | None:
            "gm_ytd": it.get("gm_ytd"), "cur_src": list(it.get("cur_src") or [])}
     for key in ("q_prev_rev", "q_prev_cogs", "q_cur_rev", "q_cur_cogs"):
         out[key] = list(it.get(key) or [])
+    for key in ("days", "latest_quarter"):               # 首年的另外两种算法，只并排给人看（第二批第 2 项）
+        if it.get(key):
+            out[key] = dict(it[key])
     detail = (cal.get("judg") or {}).get("other_op_detail")
     if detail:                                   # 仅美股：首年剩余季度检查用（opex_judg.year1_problem）
         out["year1_cal"] = {"interim": {k: out[k] for k in ("fy_rev", "fy_cogs")}, "judg": {"other_op_detail": detail}}
     return out
+
+
+def with_days(cal: dict, a) -> dict:
+    """人在门③ 选了「采用天数调整」：首年锚定换成按天数调整后的估算（`us_calibrate.adopt_days` 同一规则）。
+    返回新的 cal，不改原来的；没有天数差异可用时原样返回。"""
+    it = cal.get("interim") or {}
+    d = it.get("days") or {}
+    if not getattr(a, "days_adjust", False) or not d.get("show") or not it.get("fy_rev"):
+        return cal
+    new = {**it, **{k: d[k] for k in ("est_rev", "est_cogs", "fy_rev", "fy_cogs")}, "days": {**d, "used": True}}
+    return {**cal, "interim": new}
+
+
+def year1_view_lines(a) -> list[str]:
+    """首年另外两种外推，与现行做法并排（仅美股；天数差到 4 天才写）。"""
+    v = getattr(a, "year1_views", None) or {}
+    out, d, q = [], v.get("days") or {}, v.get("latest_quarter") or {}
+    if d.get("show"):
+        def more(n):
+            return "天数相同" if not n else f"{'多' if n > 0 else '少'} {abs(n)} 天"
+        out.append(f"- 天数：已公布季度比去年同季{more(d['diff'])}，其余季度{more(d['diff_rem'])}（财年截止日推算为 {d['fy_end']}，以公司公布为准）。"
+                   f"按每天营收外推，首年营收增速 {d['growth']:.2%}、毛利率 {d['gm']:.2%}；现行做法 {d['growth_now']:.2%}、{d['gm_now']:.2%}。"
+                   + ("**已选采用**。" if a.days_adjust else "**默认没有采用**，要用请在签字前把 days_adjust 改为 true。"))
+    if q:
+        out.append(f"- 最近一季：若其余季度按最近一季同比 {q['yoy']:+.2%} 外推，首年营收增速 {q['growth']:.2%}。只作对照，不进模型。")
+    return (["🗓 首年外推的另外算法（只提示）：", *out] if out else [])
 
 
 def anchor_rule_text(anchor: dict) -> str:
@@ -1176,12 +1231,13 @@ def anchor_rule_text(anchor: dict) -> str:
     src = anchor.get("cur_src") or []
     pr = [f"Q{i + 1}" for i, s in enumerate(src) if s == "8-K"]
     head = f"{qs} 已公布、用实际" + (f"（{'、'.join(pr)} 取自 8-K 业绩新闻稿，10-Q 尚未申报）" if pr else "")
+    days = "；其余季度已按天数调整（人在门③ 选择采用）" if (anchor.get("days") or {}).get("used") else ""
     if anchor.get("cogs_mode") == "ytd_gm" and anchor.get("one_off"):
         why = "；".join(f"去年 Q{o['q']} 毛利率 {o['gm']:.2%}，其余三季 {o['rest_gm']:.2%}、本年同季 "
                        f"{o['cur_gm']:.2%}" for o in anchor["one_off"])
         return (f"{head}；营收其余季度按去年同季 ×（1 + 年初至今同比）外推；去年同季有一次性项目（{why}），"
-                f"营业成本不用同比，按本年已公布季度毛利率 {float(anchor.get('gm_ytd') or 0):.2%} 外推")
-    return f"{head}，其余季度按去年同季 ×（1 + 年初至今同比）外推，营收与营业成本各用各的同比"
+                f"营业成本不用同比，按本年已公布季度毛利率 {float(anchor.get('gm_ytd') or 0):.2%} 外推" + days)
+    return f"{head}，其余季度按去年同季 ×（1 + 年初至今同比）外推，营收与营业成本各用各的同比" + days
 
 
 YEAR_FRAME_TAIL = ("因子描述的是**全年相对上一全年**的变化。单季、环比、年初至今的数，要先换算成全年口径；"
@@ -1939,9 +1995,12 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
     依据、比对平衡点 —— 只是结论从「抛错退回」变成「记成事实」。第二阶段
     `run_valuation` 也调它：那里只看 `blocking`（算不下去才停），不看 `problems`。
     """
+    from ir_agent import disclosed as DI
     facts = Facts(problems=list(a.read_notes))
     a.anchor_y1 = anchor_y1_of(anchor)
     a.year1_cal = (anchor or {}).get("year1_cal")
+    if anchor:
+        a.year1_views = {k: anchor[k] for k in ("days", "latest_quarter") if anchor.get(k)}
     model = as_model(decomps)
     if model is not None:
         a.model = model
@@ -1964,6 +2023,7 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
                               f"（{a.implied.describe()}）")
     facts.problems += _basis_problems(a, ledger=ledger, body=body, as_of=as_of,
                                       decomps=decomps)
+    a.disclosed_rows = DI.compare(a.disclosed, _base_path(a) if not facts.blocking else None, a.gap_reasons)
     from ir_agent import opex_judg as OJ
     ob, op = OJ.check(a)
     facts.blocking += ob
@@ -1975,6 +2035,21 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
     facts.problems += [f"单位提示：{x}" for x in a.unit_hints]
     a.facts = facts
     return facts
+
+
+def _base_path(a: AssumptionSet) -> dict | None:
+    """中性档逐年的营收增速与毛利率（首年有锚定时已是锚定值），给已公布事项对照用。算不出返回 None。"""
+    years = [int(m.group(0)) for x in a.labels if (m := re.search(r"20\d\d", str(x)))]
+    try:
+        g, m = (synthesize(a, Case.BASE, a.base_margin if a.base_margin is not None else Decimal(0), a.margin_bases)
+                if a._m() is not None else (a.path("growth", Case.BASE), a.path("gm", Case.BASE)))
+    except AssumeFailed:
+        return None
+    g, m = [float(x) for x in g], [float(x) for x in m]
+    if a.anchor_y1 is not None and g and m:
+        g[0], m[0] = float(a.anchor_y1[0]), float(a.anchor_y1[1])
+    n = min(len(years), len(g), len(m))
+    return {"years": years[:n], "growth": g[:n], "gm": m[:n], "revenue": a.disclosed.get("base_revenue")}
 
 
 def _basis_problems(a: AssumptionSet, *, ledger: FactLedger, body: str,
@@ -2564,6 +2639,9 @@ def build_prompt(judg: dict, labels: list[str], context: str,
         head = _formula_head(m, factor_data or {}, ledger_bases, us=us)
     from ir_agent import opex_judg as OJ
     head = head + "\n\n" + OJ.prompt_section("us" if us else "cn", judg)
+    if judg.get("disclosed"):
+        from ir_agent import disclosed as DI
+        head = head + "\n\n" + DI.prompt(judg["disclosed"])
     if anchor_y1_of(anchor) is not None:
         head = _anchor_prompt(anchor, decomposed=m is not None) + "\n\n" + head
     if year_frame:
@@ -2810,6 +2888,7 @@ def apply_to(cal: dict, a: AssumptionSet, case: Case = Case.BASE) -> dict:
     毛利率——语义上与 to_driver_block 的 base_level 必须用同一个基期，
     否则两处各算各的，会在第一年的毛利率上重复计入一次 pp 增量。
     """
+    cal = with_days(cal, a)
     ju = dict(cal["judg"])
     a.anchor_y1 = anchor_y1_of(anchor_from_cal(cal))
     if a._m() is not None:

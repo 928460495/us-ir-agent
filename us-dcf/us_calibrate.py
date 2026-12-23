@@ -100,7 +100,7 @@ def one_off_quarters(prev_rev, prev_cogs, cur_rev, cur_cogs) -> list[dict]:
     return out
 
 
-def quarterly_estimate(prev_rev, prev_cogs, cur_rev, cur_cogs) -> tuple[dict | None, str]:
+def quarterly_estimate(prev_rev, prev_cogs, cur_rev, cur_cogs, day_factor: float = 1.0) -> tuple[dict | None, str]:
     """首个预测年按季度估算。返回 (估算, 不锚定的原因)；能估算时原因为空串。
 
     **规则只在这里定义一份**：工作簿第三小节用活公式实现同一规则，us_verify
@@ -126,6 +126,8 @@ def quarterly_estimate(prev_rev, prev_cogs, cur_rev, cur_cogs) -> tuple[dict | N
     - 营收或营业成本的年初至今同比超出 `G_RANGE`（去年同季基数极小时同比可达
       +9900%，全年营收凭空膨胀几十倍）。
 
+    `day_factor`：未公布季度再乘的天数系数（`day_factor()`；默认 1，即不调整）。
+
     `prev_*`：去年四个单季；`cur_*`：本年已公布的 k 个单季（1 ≤ k ≤ 3）。
     """
     k = len(cur_rev)
@@ -148,13 +150,13 @@ def quarterly_estimate(prev_rev, prev_cogs, cur_rev, cur_cogs) -> tuple[dict | N
         if not lo <= g <= hi:
             return None, (f"{item}年初至今同比 {g:+.1%} 超出 {lo:.0%}～+{hi:.0%} 的合理范围"
                           "（去年同季基数过小或数据异常）")
-    est_rev = list(cur_rev) + [x * (1 + g_rev) for x in prev_rev[k:]]
+    est_rev = list(cur_rev) + [x * (1 + g_rev) * day_factor for x in prev_rev[k:]]
     one_off = one_off_quarters(prev_rev, prev_cogs, cur_rev, cur_cogs)
     gm_ytd = _gm(cur_rev, cur_cogs)
     if one_off:
         est_cogs = list(cur_cogs) + [r * (1 - gm_ytd) for r in est_rev[k:]]
     else:
-        est_cogs = list(cur_cogs) + [x * (1 + g_cogs) for x in prev_cogs[k:]]
+        est_cogs = list(cur_cogs) + [x * (1 + g_cogs) * day_factor for x in prev_cogs[k:]]
     return dict(k=k, g_rev=g_rev, g_cogs=g_cogs, est_rev=est_rev, est_cogs=est_cogs,
                 fy_rev=sum(est_rev), fy_cogs=sum(est_cogs),
                 cogs_mode="ytd_gm" if one_off else "yoy", one_off=one_off, gm_ytd=gm_ytd), ""
@@ -188,8 +190,49 @@ def anchor_interim(itm: dict | None, enabled: bool = True) -> tuple[dict | None,
     qe, why = quarterly_estimate(itm["q_prev_rev"], itm["q_prev_cogs"], itm["q_cur_rev"], itm["q_cur_cogs"])
     if not qe:
         return {**itm, "fy_rev": None, "fy_cogs": None}, why
-    return {**itm, **{k: qe[k] for k in ("k", "g_rev", "g_cogs", "est_rev", "est_cogs", "fy_rev", "fy_cogs",
-                                     "cogs_mode", "one_off", "gm_ytd")}}, None
+    out = {**itm, **{k: qe[k] for k in _EST}}
+    out["days"], out["latest_quarter"] = _day_view(itm, qe), _latest_quarter(itm, qe)
+    return out, None
+
+
+_EST = ("k", "g_rev", "g_cogs", "est_rev", "est_cogs", "fy_rev", "fy_cogs", "cogs_mode", "one_off", "gm_ytd")
+DAY_TOL = 4                                    # 天数差到这么多才提示
+
+
+def day_factor(d: dict) -> float:
+    """未公布季度的天数系数：把「总额同比」换成「每天同比」，再乘上未公布季度自己的天数变化。"""
+    return (sum(d["prev"]) / sum(d["cur"])) * (d["cur_rem"] / d["prev_rem"])
+
+
+def _day_view(itm: dict, qe: dict) -> dict | None:
+    """天数差异与「按天数调整后的首年」。只并排给人看；采用与否由人定（`adopt_days`）。"""
+    d = itm.get("days_raw")
+    if not d:
+        return None
+    adj, why = quarterly_estimate(itm["q_prev_rev"], itm["q_prev_cogs"], itm["q_cur_rev"], itm["q_cur_cogs"], day_factor(d))
+    if not adj:
+        return None
+    base = sum(itm["q_prev_rev"])
+    diff, rem = sum(d["cur"]) - sum(d["prev"]), d["cur_rem"] - d["prev_rem"]
+    return {**d, "diff": diff, "diff_rem": rem, "show": max(abs(diff), abs(rem)) >= DAY_TOL, "factor": day_factor(d),
+            **{k: adj[k] for k in ("est_rev", "est_cogs", "fy_rev", "fy_cogs")},
+            "growth": adj["fy_rev"] / base - 1, "gm": 1 - adj["fy_cogs"] / adj["fy_rev"],
+            "growth_now": qe["fy_rev"] / base - 1, "gm_now": 1 - qe["fy_cogs"] / qe["fy_rev"], "used": False}
+
+
+def _latest_quarter(itm: dict, qe: dict) -> dict | None:
+    """其余季度改按最近一季同比外推时的首年增速。只作对照，没有开关。"""
+    k = qe["k"]
+    g = itm["q_cur_rev"][k - 1] / itm["q_prev_rev"][k - 1] - 1
+    return {"yoy": g, "growth": (sum(itm["q_cur_rev"]) + sum(itm["q_prev_rev"][k:]) * (1 + g)) / sum(itm["q_prev_rev"]) - 1}
+
+
+def adopt_days(itm: dict | None) -> dict | None:
+    """人选了「采用」：首年换成按天数调整后的估算。没有天数差异可用时原样返回。"""
+    d = (itm or {}).get("days")
+    if not d or not d.get("show") or not itm.get("fy_rev"):
+        return itm
+    return {**itm, **{k: d[k] for k in ("est_rev", "est_cogs", "fy_rev", "fy_cogs")}, "days": {**d, "used": True}}
 
 
 def other_cost_hist(resid: list) -> list:

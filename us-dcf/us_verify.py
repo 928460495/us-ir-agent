@@ -253,6 +253,7 @@ def read_inputs(path: str, wb=None, k=None) -> dict:
         sw = None
     if sw is not None:
         # 首年锚定：读出各季**输入**，用与建表同一条规则函数独立重算（不读工作簿的公式结果）
+        from us_build import DAYS_ROWS, DAYS_SW
         from us_calibrate import quarterly_estimate
 
         def quarters(who, name, n):
@@ -265,7 +266,14 @@ def read_inputs(path: str, wb=None, k=None) -> dict:
             return out
         cur_r, cur_c = quarters("本年", "营业收入", 3), quarters("本年", "营业成本", 3)
         prev_r, prev_c = quarters("去年", "营业收入", 4), quarters("去年", "营业成本", 4)
-        q, _why = quarterly_estimate(prev_r, prev_c, cur_r, cur_c)
+        fac = 1.0                                   # 天数调整（第二批第 2 项）：开关为 1 才用；系数在这里另算
+        try:
+            if float(g(DAYS_SW)) == 1:
+                p0, c0, p1, c1 = (float(g(x)) for x in DAYS_ROWS)
+                fac = (p0 / c0) * (c1 / p1)
+        except KeyError:
+            pass
+        q, _why = quarterly_estimate(prev_r, prev_c, cur_r, cur_c, fac)
         if q:
             # #2a（2026-12-02）：营业成本外推方式。读不到方式行 = 之前生成的工作簿（当时只有同比外推），
             # 按同比重算；读得到就用重算结果，并与格子比对（verify 报不一致）。
@@ -278,7 +286,7 @@ def read_inputs(path: str, wb=None, k=None) -> dict:
                 mode = "空或非数值"
             fy_cogs = q["fy_cogs"]
             if mode is None:
-                fy_cogs = sum(cur_c) + sum(prev_c[q["k"]:]) * (1 + q["g_cogs"]); calc = 0
+                fy_cogs = sum(cur_c) + sum(prev_c[q["k"]:]) * (1 + q["g_cogs"]) * fac; calc = 0
             it = dict(sw=sw, k=q["k"], rev=sum(cur_r), cogs=sum(cur_c),
                       fy_rev=q["fy_rev"], fy_cogs=fy_cogs,
                       cogs_mode=calc if mode is None else mode, cogs_mode_calc=calc)
