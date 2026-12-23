@@ -24,18 +24,19 @@ from ir_agent.sources.us_periods import fiscal_label
 
 
 
-def _load_ci():
-    """us-dcf 的 `current_investments`（不依赖其他模块的纯函数）：账本层与估值层共用同一套勾稽。"""
+def _load_shared(name: str):
+    """us-dcf 里不依赖其他模块的纯函数模块：账本层与估值层共用同一套取数规则。"""
     import importlib.util
 
-    p = Path(__file__).resolve().parents[2] / "us-dcf" / "current_investments.py"
-    spec = importlib.util.spec_from_file_location("current_investments", p)
+    p = Path(__file__).resolve().parents[2] / "us-dcf" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, p)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-CI = _load_ci()
+CI = _load_shared("current_investments")
+DT = _load_shared("debt_tags")
 
 FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A")
 MONEY_UNIT, CURRENCY, SHARE_UNIT = "美元", "USD", "股"
@@ -55,7 +56,7 @@ _DURATION: dict[str, tuple[str, ...]] = {
     "admin_expense": ("GeneralAndAdministrativeExpense",),
     "operating_profit": ("OperatingIncomeLoss",),
     # 不收 InterestIncomeExpenseNet：那是净额，利息收入为正，与「利息支出」符号相反
-    "interest_expense_fe": ("InterestExpense", "InterestExpenseDebt"),
+    "interest_expense_fe": ("InterestExpense", "InterestExpenseDebt", "InterestExpenseNonoperating"),
     "total_profit": (
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"),
@@ -96,11 +97,11 @@ _INSTANT: dict[str, tuple[str, ...]] = {
     "intangible_asset": ("FiniteLivedIntangibleAssetsNet", "IntangibleAssetsNetExcludingGoodwill"),
     "total_assets": ("Assets",),
     "accounts_payable": ("AccountsPayableCurrent", "AccountsPayableAndAccruedLiabilitiesCurrent"),
-    "short_loan": ("ShortTermBorrowings", "CommercialPaper", "OtherShortTermBorrowings"),
-    "noncurrent_liab_1y": ("LongTermDebtCurrent", "DebtCurrent"),
+    # 三项债务由 debt_tags 按组选好、互不重叠（DebtCurrent 已含短期借款，LongTermDebt 可能含一年内到期）
+    "short_loan": (DT.SHORT,),
+    "noncurrent_liab_1y": (DT.CURRENT,),
     "current_liabilities": ("LiabilitiesCurrent",),
-    # 不收 LongTermDebt：它含一年内到期部分，与 noncurrent_liab_1y 叠加会重复计入有息负债
-    "long_loan": ("LongTermDebtNoncurrent",),
+    "long_loan": (DT.LONG,),
     "lease_liability": ("OperatingLeaseLiabilityNoncurrent",),
     "total_liabilities": ("Liabilities",),
     "retained_earnings": ("RetainedEarningsAccumulatedDeficit",),
@@ -211,7 +212,10 @@ def _cover_page_shares(dei: dict, source_id: str) -> list[Fact]:
 def parse_companyfacts(doc: dict, fye_mmdd: str, source_id: str,
                        notes: list[str] | None = None) -> list[Fact]:
     notes = notes if notes is not None else []
-    gaap = CI.add_tied(doc.get("facts", {}).get("us-gaap", {}))
+    gaap = DT.add_debt(CI.add_tied(doc.get("facts", {}).get("us-gaap", {})))
+    debt_ends = [x["end"] for x in gaap.get(DT.LONG, {}).get("units", {}).get("USD", [])]
+    if debt_ends:
+        notes += [f"有息负债@{max(debt_ends)}：{n}" for n in DT.notes_for(gaap, max(debt_ends))]
     out: list[Fact] = []
     for table, duration in ((_DURATION, True), (_INSTANT, False)):
         for key, tags in table.items():
@@ -261,7 +265,7 @@ def _cash_begin(facts: list[Fact]) -> list[Fact]:
 
 MAPPED_TAGS: frozenset[str] = frozenset(
     t for table in (_DURATION, _INSTANT, _SHARES_DURATION, _DA_PARTS)
-    for tags in table.values() for t in tags) | frozenset(_DA_TOTAL) | CI.COMPONENTS
+    for tags in table.values() for t in tags) | frozenset(_DA_TOTAL) | CI.COMPONENTS | DT.COMPONENTS
 
 
 def slim(doc: dict) -> dict:

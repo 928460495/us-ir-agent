@@ -181,11 +181,13 @@ def test_覆盖度按近期窗口计_历史更长的次优标签不顶替主标�
     assert get(fs, "net_profit", "2025FY").value == D(110)
 
 
-def test_长期借款不取含一年内到期部分的总额标签():
+def test_有非流动标签时长期借款不取总额标签():
+    # 只有总额、又没报一年内到期的年份，总额全记长期（2026-12-23）：没有第二项可重复计
     d = doc({"LongTermDebtNoncurrent": [_x(None, "2025-12-31", 500, "2026-02-14")],
              "LongTermDebt": [_x(None, f"{y}-12-31", 600, f"{y + 1}-02-14", fy=y) for y in range(2019, 2026)]})
     fs = parse_companyfacts(d, "1231", "sid")
-    assert {f.value for f in fs if f.key == "long_loan"} == {D(500)}
+    assert get(fs, "long_loan", "2025FY").value == D(500)
+    assert get(fs, "long_loan", "2024FY").value == D(600)
 
 
 def test_主标签不是首选标签时留说明():

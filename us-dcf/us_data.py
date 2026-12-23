@@ -18,6 +18,7 @@ import json, os, time, urllib.parse, urllib.request, urllib.error, datetime as d
 import numpy as np, pandas as pd
 
 import current_investments
+import debt_tags
 
 MN = 1e6                       # 百万美元
 _GENERIC_UA = {"User-Agent": "Mozilla/5.0"}
@@ -245,7 +246,9 @@ TAGS_IS = {
     "销售费用": ["SellingAndMarketingExpense"],
     "管理费用": ["GeneralAndAdministrativeExpense"],
     "经营利润": ["OperatingIncomeLoss"],
-    "利息支出": ["InterestExpense", "InterestExpenseDebt", "InterestIncomeExpenseNet"],
+    # ADBE / NVDA / TSLA 近年的利息只报在 InterestExpenseNonoperating
+    "利息支出": ["InterestExpense", "InterestExpenseDebt", "InterestExpenseNonoperating",
+                 "InterestIncomeExpenseNet"],
     "利息及投资收益": ["InvestmentIncomeInterest", "InterestAndDividendIncomeOperating"],
     "其他损益净额": ["OtherNonoperatingIncomeExpense", "NonoperatingIncomeExpense"],
     "税前利润": ["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
@@ -289,10 +292,11 @@ TAGS_BS = {   # 时点数
     "资产总计": ["Assets"],
     "应付账款": ["AccountsPayableCurrent", "AccountsPayableAndAccruedLiabilitiesCurrent"],
     "其他流动负债": ["OtherLiabilitiesCurrent", "AccruedLiabilitiesCurrent"],
-    "一年内到期债务": ["LongTermDebtCurrent", "DebtCurrent"],
-    "短期借款": ["ShortTermBorrowings", "CommercialPaper", "OtherShortTermBorrowings"],
+    # 三项债务由 debt_tags 按组选好（互不重叠），不在这里排标签
+    "一年内到期债务": [debt_tags.CURRENT],
+    "短期借款": [debt_tags.SHORT],
     "流动负债合计": ["LiabilitiesCurrent"],
-    "长期债务": ["LongTermDebtNoncurrent", "LongTermDebt"],
+    "长期债务": [debt_tags.LONG],
     "经营租赁负债_非流动": ["OperatingLeaseLiabilityNoncurrent"],
     "其他非流动负债": ["OtherLiabilitiesNoncurrent"],
     "负债合计": ["Liabilities"],
@@ -537,7 +541,7 @@ def statements(g: dict, ticker: str, nyears: int = 5, splits: list | None = None
     """归一化三表。返回 DataFrame（行=期末日，列=科目，单位百万美元）+ 抽取诊断。
     splits 给定时不再自行取拆股记录（上游由 Tiingo 日线的 splitFactor 提取）。"""
     sp = splits if splits is not None else split_history(ticker)
-    g = current_investments.add_tied(g)
+    g = debt_tags.add_debt(current_investments.add_tied(g))
     rev = series(g, TAGS_IS["营业收入"])
     if not rev:
         raise DataError("取不到任何年度营业收入 —— 该公司可能不按 us-gaap 申报，或刚上市。")
@@ -555,6 +559,9 @@ def statements(g: dict, ticker: str, nyears: int = 5, splits: list | None = None
                 cols[name] = col
         return pd.DataFrame(cols, index=ends)
 
+    for e in ends[-1:]:
+        for n in debt_tags.notes_for(g, e):
+            diag.setdefault("债务口径", []).append(f"{e} {n}")
     inc = build(TAGS_IS, True)
     bal = build(TAGS_BS, False)
     cfs = build(TAGS_CF, True)
