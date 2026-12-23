@@ -80,7 +80,7 @@ class PeerObs:
     eps_ntm: Decimal | None = None
     ntm_basis: str = ""
     lags: dict[str, str] = field(default_factory=dict)
-    # 短期投资 + 权益法持股（仅美股，2026-12-23）：收益不在 EBITDA 里，算 EV 时减、换算每股时加回，
+    # 短期投资 + 权益法持股 + 非上市股权（仅美股，2026-12-23）：收益不在 EBITDA 里，算 EV 时减、换算每股时加回，
     # 与 DCF 的净负债、非经营资产同一口径。A 股恒为 0
     investments: Decimal = Decimal(0)
     # 基本面驱动（spec 2026-11-21）：近三个年报 ROE 的平均（不足三年按实有年数，basis 写「2y」等）、

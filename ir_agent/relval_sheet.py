@@ -80,7 +80,7 @@ def _header(res: RelvalResult, w: _W) -> None:
     w.row("行业（回归样本）", f"{res.industry}，样本 {res.sample_size} 家（不含本司）")
     w.row("口径", "PE = 市值 ÷ 归母净利润（优先 TTM）；PB = 市值 ÷ 归母净资产；"
                   "EV = 市值 + 有息负债 − 现金 + 少数股东权益"
-                  + (" − 短期投资 − 权益法持股（有同日市值的按市值）" if is_us(res.target.code) else "")
+                  + (" − 短期投资 − 权益法持股（有同日市值的按市值） − 非上市股权" if is_us(res.target.code) else "")
                   + "（与可比坐标表同一口径）")
     if is_us(res.target.code):
         w.row("期间", "存量（净资产、现金、有息负债、少数股东权益）取最近一期余额；"
@@ -132,7 +132,7 @@ def _comps(res: RelvalResult, w: _W) -> None:
             ("debt", f"有息负债（{amt}）", t.debt, scale),
             ("cash", f"现金（{amt}）", t.cash, scale),
             ("min", f"少数股东权益（{amt}）", t.minority, scale),
-            *([("inv", f"短期投资与权益法持股（{amt}）", t.investments, scale)] if is_us(t.code) else []),
+            *([("inv", f"短期投资、权益法持股与非上市股权（{amt}）", t.investments, scale)] if is_us(t.code) else []),
             ("sh", f"总股本（{shu}）", res.shares, scale)]
     if "ev_sales" in kinds:
         rows.append(("rev", f"营收 TTM（{amt}）", t.revenue, scale))

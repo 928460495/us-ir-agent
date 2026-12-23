@@ -21,6 +21,8 @@ from ir_agent.sources.us_quotes import latest_shares
 
 SLIM_NOTE = "仅保留映射表科目与 dei"
 PROGRESS_EVERY = 25
+# 带版本号：映射表加了科目（非上市股权）就换名，否则旧裁剪快照会被直接复用，同业静默缺这一项
+FACTS_CACHE = "sec_companyfacts_slim2"
 
 
 @dataclass
@@ -55,7 +57,7 @@ def _one(ticker: str, name: str, cik: str, store, as_of: date) -> PeerBook | str
     fye = sub.get("fiscalYearEnd") or ""
     if len(fye) != 4:
         return f"submissions 没有财年末（fiscalYearEnd={fye!r}）"
-    doc, cf_sid = edgar.fetch_json_cached(edgar.COMPANYFACTS_URL.format(cik=cik), "sec_companyfacts",
+    doc, cf_sid = edgar.fetch_json_cached(edgar.COMPANYFACTS_URL.format(cik=cik), FACTS_CACHE,
                                           store, as_of, transform=slim, params={"slim": SLIM_NOTE})
     if not doc.get("facts", {}).get("us-gaap"):
         return "没有 us-gaap 事实（多为只报 IFRS 的外国发行人）"

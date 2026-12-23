@@ -81,3 +81,13 @@ def test_估值层报表用上_恒等式不变(monkeypatch):
     import us_calibrate as C
     assert C.nonop_assets({"lti": 20235.0}, {"equity_method": {"uplift": 14051.0}}) == 34286.0
     assert C.nonop_assets({"lti": 80213.0}, {}) == 80213.0
+
+
+def test_OtherLongTermInvestments_是合计_已含权益法持股时不再移():
+    import pandas as pd
+
+    import equity_method as EM
+    f = lambda v: {"units": {"USD": [dict(end="2024-12-31", val=v * 1e6, form="10-K", filed="2025-02-01")]}}
+    b = pd.DataFrame({"其他非流动资产": [9000.0], "长期投资": [37982.0]}, index=["2024-12-31"])
+    EM.reclass({"EquityMethodInvestments": f(2000), "OtherLongTermInvestments": f(37982)}, b, ["2024-12-31"])
+    assert b.loc["2024-12-31", "长期投资"] == 37982

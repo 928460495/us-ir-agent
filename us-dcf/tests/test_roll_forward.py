@@ -67,3 +67,27 @@ def test_核对用的理论倍数用终值折现率(tmp_path):
     r = next(v for k, v in at.items() if k.startswith("理论倍数"))
     wt = next(v for k, v in at.items() if k.startswith("终值 WACC"))
     assert f"B{wt}-" in w.cell(r, 2).value
+
+
+def _g1(**tags):
+    return {t: {"units": {"USD": [_q(v, "2026-01-01", e, "2026-10-20") for v, e in vs]}} for t, vs in tags.items()}
+
+
+def test_期间分红_季中换标签时取最新一期():
+    """谷歌 2026 年二季度起改用 PaymentsOfOrdinaryDividends。"""
+    v, note = D.paid_since(_g1(PaymentsOfDividends=[(25, "2026-03-31")], PaymentsOfOrdinaryDividends=[(52, "2026-06-30")]),
+                           "2025-12-31")
+    assert v == 52 and "回购没有取到" in note
+
+
+def test_期间分红与回购_截止期不同时写明():
+    _, note = D.paid_since(_g1(PaymentsOfDividends=[(25, "2026-03-31")],
+                               PaymentsForRepurchaseOfCommonStock=[(40, "2026-06-30")]), "2025-12-31")
+    assert "截止期不同" in note
+
+
+def test_期间增发收款从流出里减去():
+    """股数取最新，已含新股；收到的钱也要进净负债。"""
+    v, note = D.paid_since(_g1(PaymentsOfDividends=[(25, "2026-06-30")],
+                               ProceedsFromIssuanceOfCommonStock=[(300, "2026-06-30")]), "2025-12-31")
+    assert v == -275 and "增发" in note

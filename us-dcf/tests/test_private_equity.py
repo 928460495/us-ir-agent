@@ -53,3 +53,14 @@ def test_缺值是None时按没有处理():
     b = _bal().astype(object)
     b.loc[E, PE.COL] = None
     assert PE.reclass({}, b, [E]) == (0.0, "")
+
+
+def test_谷歌式标签_OtherLongTermInvestments_也是合计():
+    b = _bal(onca=50000.0, lti=37982.0, priv=35531.0)
+    v, note = PE.reclass(_g(OtherLongTermInvestments=37982, EquityMethodInvestments=2000), b, [E])
+    assert v == 0 and b.loc[E, "长期投资"] == 37982 and "已含" in note
+
+
+def test_苹果式标签_只含有价证券_不算合计():
+    b = _bal(onca=78000.0, lti=80213.0, priv=2700.0)
+    assert PE.reclass(_g(MarketableSecuritiesNoncurrent=80213, OtherLongTermInvestments=5000), b, [E])[0] == 2700

@@ -1,20 +1,16 @@
-"""非上市股权（没有可取得市价的股权投资）：按账面计入非经营资产。不依赖其他模块。
+"""非上市股权（没有可取得市价的股权投资）：按账面计入非经营资产。与 `equity_method` 共用长期投资合计标签的判断。
 
 此前取了数没有用，落在倒挤的「其他非流动资产」里：不进权益桥，还算作投入资本（英伟达 222.5 亿美元）。
-标签本身不含权益法持股；`LongTermInvestments` 是合计，可能已含它与权益法持股，含了就不再移。
+标签本身不含权益法持股；长期投资若取自合计标签（`equity_method.INCLUDED_IN`），可能已含它与权益法持股，含了就不再移。
 账面是年末数，之后的增值没有计入。
 """
 
 from __future__ import annotations
 
+import equity_method as EM
+
 COL = "非上市股权投资"
-TAG = "EquitySecuritiesWithoutReadilyDeterminableFairValueAmount"
-TOTAL, EQUITY_METHOD = "LongTermInvestments", "EquityMethodInvestments"
-
-
-def _at(gaap: dict, tag: str, end: str) -> float:
-    xs = [x for x in gaap.get(tag, {}).get("units", {}).get("USD", []) if not x.get("start") and x.get("end") == end]
-    return max(xs, key=lambda x: x.get("filed", ""))["val"] / 1e6 if xs else 0.0
+TAG = EM.PRIVATE
 
 
 def reclass(gaap: dict, bal, ends: list[str]) -> tuple[float, str]:
@@ -28,8 +24,9 @@ def reclass(gaap: dict, bal, ends: list[str]) -> tuple[float, str]:
         if v <= 0:
             got = (0.0, "")
             continue
-        total = _at(gaap, TOTAL, e)
-        if total > 0 and total >= v + _at(gaap, EQUITY_METHOD, e):
+        em = EM._at(gaap, EM.BOOK, e) / 1e6
+        total = EM.total_in(gaap, e, z(e, "长期投资"), em)
+        if total > 0 and total >= v + em:
             got = (0.0, f"非上市股权 {v:,.0f} 百万美元已含在长期投资合计里，不另加")
             continue
         if z(e, "其他非流动资产") < v:

@@ -333,7 +333,10 @@ TAGS_CF = {
                  "PaymentsToAcquirePropertyPlantAndEquipmentAndIntangibleAssets",
                  "PaymentsForCapitalImprovements"],
     "回购": ["PaymentsForRepurchaseOfCommonStock"],
-    "分红": ["PaymentsOfDividendsCommonStock", "PaymentsOfDividends"],
+    "分红": ["PaymentsOfDividendsCommonStock", "PaymentsOfDividends", "PaymentsOfOrdinaryDividends"],
+    "增发收款": ["ProceedsFromIssuanceOfCommonStock", "ProceedsFromStockPlans",
+                 "ProceedsFromIssuanceOfSharesUnderIncentiveAndShareBasedCompensationPlansIncludingStockOptions",
+                 "ProceedsFromStockOptionsExercised"],
 }
 TAGS_SHARES = {
     "摊薄股数": ["WeightedAverageNumberOfDilutedSharesOutstanding"],
@@ -455,7 +458,7 @@ def _guard_plug(bal: pd.DataFrame, reported: dict, diag: dict) -> None:
     的 2,466 亿美元 PP&E 整个丢失（该年起改用含融资租赁的标签），平衡校验依然是 0.0。
 
     也不能简单地拿倒挤值和申报的「其他」标签比大小 —— 倒挤项【本来就】会包含
-    非贸易应收（AAPL 约 328 亿）、递延收入（MSFT 约 730 亿）、非上市股权（GOOGL 约 641 亿）
+    非贸易应收（AAPL 约 328 亿）、递延收入（MSFT 约 730 亿）
     这些未单列的科目，它们是真实的经营性余额，不是错误。
 
     真正的失败模式是【跨年换标签】：某个大科目在某一年之后突然进不了标签链，
@@ -1092,9 +1095,11 @@ def _ytd_fact(g: dict, tags: list[str], last: str) -> float | None:
 
 
 def paid_since(g: dict, last: str) -> tuple[float, str]:
-    """年末到最近一期季报实际付出的分红与回购（百万美元，正数 = 流出）与说明。净负债从年末推算到评估日用。"""
+    """年末到最近一期季报实际付出的分红与回购，减增发收款（百万美元，正数 = 流出）与说明。
+
+    净负债从年末推算到评估日用。股数取最新、已含新股，所以增发收到的钱也要算进来。"""
     got = {}
-    for k in ("分红", "回购"):
+    for k in ("分红", "回购", "增发收款"):
         start, best = dt.date.fromisoformat(last) + dt.timedelta(days=1), None
         for t in TAGS_CF[k]:
             for x in g.get(t, {}).get("units", {}).get("USD", []):
@@ -1107,8 +1112,12 @@ def paid_since(g: dict, last: str) -> tuple[float, str]:
             got[k] = (best[0][0], best[1])
     if not got:
         return 0.0, "年报之后的季报里没有取到分红与回购，按 0"
-    return (round(sum(v for _, v in got.values()), 1),
-            "；".join(f"{k} {v:,.0f}（年初至 {e}）" for k, (e, v) in got.items()) + "。季报之后付出的未计")
+    note = "；".join(f"{k} {v:,.0f}（年初至 {e}）" for k, (e, v) in got.items())
+    note += "".join(f"；{k}没有取到，按 0" for k in ("分红", "回购") if k not in got)
+    if len({e for e, _ in got.values()}) > 1:
+        note += "；⚠ 各项截止期不同，较早的一项可能少计，请核对标签"
+    total = sum(-v if k == "增发收款" else v for k, (_, v) in got.items())
+    return round(total, 1), note + "。季报之后的未计"
 
 
 def other_op_detail(g: dict, ends: list[str]) -> dict:

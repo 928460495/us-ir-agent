@@ -48,3 +48,10 @@ def test_非上市股权也从可比EV里减去():
 
 def test_账本取数映射含非上市股权():
     assert edgar_facts._INSTANT["private_equity_value"] == ("EquitySecuritiesWithoutReadilyDeterminableFairValueAmount",)
+
+
+def test_同业裁剪快照换了缓存名_旧快照没有新科目():
+    import inspect
+
+    from ir_agent.sources import us_peers
+    assert us_peers.FACTS_CACHE != "sec_companyfacts" and "FACTS_CACHE" in inspect.getsource(us_peers._one)

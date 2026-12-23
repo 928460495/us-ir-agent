@@ -14,7 +14,9 @@ from datetime import date
 
 TAG = "_EquityMethodValue"
 BOOK, QUOTED = "EquityMethodInvestments", "EquityMethodInvestmentQuotedMarketValue"
-INCOME, INCLUDED_IN = "IncomeLossFromEquityMethodInvestments", "LongTermInvestments"
+INCOME = "IncomeLossFromEquityMethodInvestments"
+INCLUDED_IN = ("LongTermInvestments", "OtherLongTermInvestments")     # 长期投资的合计标签（谷歌用后者）
+PRIVATE = "EquitySecuritiesWithoutReadilyDeterminableFairValueAmount"      # 非上市股权（见 private_equity）
 COMPONENTS = frozenset({BOOK, QUOTED})
 FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A")
 IN_EBIT_TOL = 0.10                 # 相差不超过权益法收益的一成，视为相等
@@ -122,6 +124,16 @@ def in_ebit(gaap: dict, upto: str = "9999") -> bool | None:
     return inside > outside
 
 
+def total_in(gaap: dict, end: str, lti: float, extra: float = 0.0) -> float:
+    """「长期投资」取的若是合计标签，返回那个合计（百万美元）；取的是只含有价证券的标签（苹果）时返回 0。
+    `extra`：已另外移进「长期投资」的数，比对时先扣掉。"""
+    for t in INCLUDED_IN:
+        v = _at(gaap, t, end) / 1e6
+        if v > 0 and min(abs(lti - v), abs(lti - extra - v)) < 1:
+            return v
+    return 0.0
+
+
 def reclass(gaap: dict, bal, ends: list[str]) -> dict:
     """把账面从倒挤的「其他非流动资产」移到「长期投资」（资产合计不变，投入资本随之不含它）。就地改 `bal`。
 
@@ -141,9 +153,9 @@ def reclass(gaap: dict, bal, ends: list[str]) -> dict:
         b = _at(gaap, BOOK, e) / 1e6
         if b <= 0:
             continue
-        if _at(gaap, INCLUDED_IN, e) / 1e6 >= b:         # LongTermInvestments 是合计，已含权益法持股
-            continue
         z = lambda c: float(bal.loc[e, c]) if c in bal.columns and bal.loc[e, c] == bal.loc[e, c] else 0.0
+        if total_in(gaap, e, z("长期投资")) >= b:         # 长期投资取的是合计标签，已含权益法持股
+            continue
         if z("其他非流动资产") < b:
             if e == last:
                 return dict(value=v, book=book, uplift=v, note=note + "；账面不在其他非流动资产里，未移出投入资本")

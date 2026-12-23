@@ -594,7 +594,7 @@ def build(cal: dict, path: str) -> dict:
           ("期中折现开关（1=是 0=否）", DC["midyear"], "0", "现金流全年均匀发生时取 1"),
           ("估值基准日滚动年数", DC["roll"], "0.000", f"{ENDS[-1]} → {M['asof']}（非 12-31 财年在此体现）"),
           ("期间已付分红与回购（百万美元）", DC.get("paid", 0.0), NUM, DC.get("paid_note") or "财年末到评估日实际付出的分红与回购"),
-          ("非经营资产（加回）", DC["nonop"], NUM, "长期有价证券与权益法持股；短期投资已在净负债中扣除"
+          ("非经营资产（加回）", DC["nonop"], NUM, "长期有价证券、权益法持股与非上市股权；短期投资已在净负债中扣除"
              + (f"。{DC['nonop_note']}" if DC.get("nonop_note") else "")),
           ("少数股东扣除方式（1=账面 2=价值）", DC["mi_mode"], "0", "价值法按其利润分成折算"),
           ("研发资本化开关（1=开 0=关）", DC.get("rd_cap", 1), "0",
@@ -1252,10 +1252,10 @@ def _dcf_sheet(wb, cal, path):
     NDr = r; r = put(r, "减：净负债（推算到评估日）", f"=B{NBr}-B{FFr}*B{RLr}*(1+B{WCr})^(B{RLr}/2)", NUM, False,
                      "期间自由现金流已从 EV 扣除，它留在公司里，减少净负债")
     NOr = r; r = put(r, "加：非经营资产", f"={A}!B{DR['非经营资产（加回）']}", NUM, False,
-                     "长期有价证券与权益法投资（短期投资已在净负债中扣除）", True)
+                     "长期有价证券、权益法持股与非上市股权（短期投资已在净负债中扣除）", True)
     FNr = r; r = put(r, "加：增发募资净额（现值）",
                      f"={A}!B{FN['募资净额（公式）']}/(1+B{WCr})^{A}!B{FN['桥接折现年数']}", NUM, False,
-                     "净负债按基期计量，未来募资的现金对 EV 不可见，必须单列", True)
+                     "净负债不含未来募资，募来的现金对 EV 不可见，必须单列", True)
     GXr = r; r = put(r, "归属全体股东权益价值", f"=B{EVr}-B{NDr}+B{NOr}+B{FNr}", NUM, True)
     MMr = r; r = put(r, "少数股东扣除方式", f"={A}!B{DR['少数股东扣除方式（1=账面 2=价值）']}", "0", False, None, True)
     MSr = r; r = put(r, "少数股东利润占比", f"={A}!B{GR['少数股东损益占比']}", PCT2, False, None, True)
