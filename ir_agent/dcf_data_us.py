@@ -27,6 +27,7 @@ RECONCILE_TOL = Decimal("0.005")       # 0.5%：舍入与标签口径的正常�
 # us-dcf 报表科目 ↔ 账本键（对账用的核心科目）
 CORE = (("income", "营业收入", "revenue"), ("income", "经营利润", "operating_profit"),
         ("income", "归母净利润", "net_profit_attr_parent"),
+        ("income", "研发费用", "rd_expense"),        # 漏取会落进其他经营费用、与判断的研发费用率重复扣（ADBE-1213）
         ("balance", "资产总计", "total_assets"), ("balance", "归母权益", "equity_attr_parent"),
         # 三项有息负债（2026-12-23）：两层共用 us-dcf/debt_tags，差异说明有一层没走它
         ("balance", "长期债务", "long_loan"), ("balance", "一年内到期债务", "noncurrent_liab_1y"),

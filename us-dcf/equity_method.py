@@ -17,7 +17,7 @@ BOOK, QUOTED = "EquityMethodInvestments", "EquityMethodInvestmentQuotedMarketVal
 INCOME, INCLUDED_IN = "IncomeLossFromEquityMethodInvestments", "LongTermInvestments"
 COMPONENTS = frozenset({BOOK, QUOTED})
 FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A")
-IN_EBIT_TOL = 0.10                 # 其他经营损益与权益法收益相差不超过一成，视为已在经营利润里
+IN_EBIT_TOL = 0.10                 # 相差不超过权益法收益的一成，视为相等
 IN_EBIT_YEARS = 2
 
 
@@ -51,44 +51,78 @@ def add_value(gaap: dict) -> dict:
     annual = {end for _, end, _, _, form in rows if form.startswith("10-K")}
     out, last = [], {}
     for filed in sorted({r[0] for r in rows}):
-        ends = set()
+        ends, inside = set(), in_ebit(gaap, filed)
         for d, end, t, v, _ in rows:
             if d == filed:
                 now.setdefault(end, {})[t] = v
                 ends.add(end)
         for end in sorted(ends):
             v, _ = _choose(now[end].get(BOOK, 0.0), now[end].get(QUOTED, 0.0))
-            if v > 0 and last.get(end) != v:
+            if inside:                           # 收益已在 EBITDA 里，EV 不能再减它
+                v = 0.0
+            if last.get(end, 0.0) != v:
                 last[end] = v
                 out.append(dict(end=end, val=v, filed=filed, form="10-K" if end in annual else "10-Q"))
     return {**gaap, TAG: {"units": {"USD": out}}} if out else gaap
 
 
-def _income(gaap: dict) -> dict[str, float]:
+# 判断权益法收益在不在经营利润里用的科目（与 us_data.TAGS_IS 的首选标签一致）
+_PRETAX = ("IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",)
+_EBIT, _OTHER = ("OperatingIncomeLoss",), ("OtherNonoperatingIncomeExpense",)
+_INT, _INT_INCOME = ("InterestExpense", "InterestExpenseDebt", "InterestExpenseNonoperating"), ("InvestmentIncomeInterest",)
+_REV = ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
+        "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet")
+_COGS = ("CostOfGoodsAndServicesSold", "CostOfRevenue", "CostOfGoodsSold", "CostOfServices")
+_RD = ("ResearchAndDevelopmentExpense", "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost",
+       "ResearchAndDevelopmentExpenseSoftwareExcludingAcquiredInProcessCost")
+_SGA, _SELL, _ADMIN = (("SellingGeneralAndAdministrativeExpense",), ("SellingAndMarketingExpense",),
+                       ("GeneralAndAdministrativeExpense",))
+
+
+def _annual(gaap: dict, tags: tuple[str, ...], upto: str) -> dict[str, float]:
+    """{期末: 全年数}，只用 `upto` 当天及以前申报的；逐期取排在前面的标签。"""
     out: dict[str, float] = {}
-    for x in sorted(gaap.get(INCOME, {}).get("units", {}).get("USD", []), key=lambda r: r.get("filed", "")):
-        if x.get("start") and x.get("form", "").startswith("10-K") and \
-                350 <= (date.fromisoformat(x["end"]) - date.fromisoformat(x["start"])).days <= 380:
-            out[x["end"]] = x["val"] / 1e6
+    for t in reversed(tags):
+        for x in sorted(gaap.get(t, {}).get("units", {}).get("USD", []), key=lambda r: r.get("filed", "")):
+            if x.get("start") and x.get("form", "").startswith("10-K") and x.get("filed", "") <= upto and \
+                    350 <= (date.fromisoformat(x["end"]) - date.fromisoformat(x["start"])).days <= 380:
+                out[x["end"]] = x["val"] / 1e6
     return out
 
 
-def _in_ebit(gaap: dict, inc, ends: list[str]) -> bool:
-    """权益法收益是否已含在经营利润里：其他经营损益（经营利润 − 毛利 + 研发 + 销售管理）与它连续相近。"""
-    got = _income(gaap)
-    z = lambda c, e: float(inc.loc[e, c]) if c in inc.columns and inc.loc[e, c] == inc.loc[e, c] else 0.0
-    hit = 0
-    for e in ends:
-        x = got.get(e)
-        if not x or e not in inc.index:
+def in_ebit(gaap: dict, upto: str = "9999") -> bool | None:
+    """权益法收益是否已含在经营利润里。近五年逐年看，至少两年一致才算；核对不出为 None。
+
+    先用税前利润核对：税前利润 − 经营利润 − 利息收支 − 其他营业外，剩下的若等于权益法收益，它就在经营利润之外；
+    剩下约为 0，就已在里面。缺税前利润或营业外科目时，看其他经营损益是否恰好等于它（同时有重组等项目会认不出）。"""
+    f = lambda tags: _annual(gaap, tags, upto)
+    income, ebit, pretax, other = f((INCOME,)), f(_EBIT), f(_PRETAX), f(_OTHER)
+    if not income:
+        return None
+    interest, received, rev, cogs, rd, sga, sell, admin = map(f, (_INT, _INT_INCOME, _REV, _COGS, _RD, _SGA, _SELL, _ADMIN))
+    inside = outside = 0
+    for e in sorted(income)[-5:]:
+        x = income[e]
+        if not x or e not in ebit:
             continue
-        sga = z("销售及管理费用", e) or z("销售费用", e) + z("管理费用", e)
-        other = z("经营利润", e) - (z("营业收入", e) - z("营业成本", e) - z("研发费用", e) - sga)
-        hit += abs(other - x) <= IN_EBIT_TOL * abs(x)
-    return hit >= IN_EBIT_YEARS
+        near = lambda v: abs(v) <= IN_EBIT_TOL * abs(x)
+        if e in pretax and e in other and e in interest:
+            left = pretax[e] - ebit[e] - received.get(e, 0) + interest[e] - other[e]
+            if near(left - x):
+                outside += 1
+                continue
+            if near(left):
+                inside += 1
+                continue
+        if e in rev and e in cogs:
+            fees = rd.get(e, 0) + (sga.get(e) or sell.get(e, 0) + admin.get(e, 0))
+            inside += near(ebit[e] - (rev[e] - cogs[e] - fees) - x)
+    if max(inside, outside) < IN_EBIT_YEARS:
+        return None
+    return inside > outside
 
 
-def reclass(gaap: dict, bal, inc, ends: list[str]) -> dict:
+def reclass(gaap: dict, bal, ends: list[str]) -> dict:
     """把账面从倒挤的「其他非流动资产」移到「长期投资」（资产合计不变，投入资本随之不含它）。就地改 `bal`。
 
     返回 {value, book, uplift, note}：`uplift` = 计价 − 账面，权益桥在长期投资之外另加的部分。"""
@@ -97,9 +131,12 @@ def reclass(gaap: dict, bal, inc, ends: list[str]) -> dict:
     if v <= 0:
         return {}
     book = _at(gaap, BOOK, last) / 1e6
-    if _in_ebit(gaap, inc, ends):
+    inside = in_ebit(gaap)
+    if inside:
         return dict(value=v, book=book, uplift=0.0,
                     note="权益法收益已在经营利润里，现金流已含它的价值，不再另加")
+    if inside is None and _annual(gaap, (INCOME,), "9999"):
+        note += "；核对不出权益法收益在不在经营利润里，按不在处理"
     for e in ends:
         b = _at(gaap, BOOK, e) / 1e6
         if b <= 0:

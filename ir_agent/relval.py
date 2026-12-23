@@ -113,6 +113,7 @@ def multiples(o: PeerObs) -> dict[str, Decimal | None]:
     """PE = 市值 ÷ 归母净利润；PB = 市值 ÷ 归母净资产；EV/EBITDA（EV 含少数股东权益）。
     分母 ≤ 0 或缺失给 None —— 负倍数不是「便宜」，是这个倍数不适用。"""
     ev = _ev(o)
+    ev = ev if _pos(ev) else None          # 现金与投资多过市值加债务：倍数同样不适用
     return {
         "pe": o.market_cap / o.net_profit if _pos(o.net_profit) else None,
         "pb": o.market_cap / o.equity_parent if _pos(o.equity_parent) else None,

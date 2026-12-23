@@ -202,7 +202,8 @@ def nonop_assets(o: dict, st: dict) -> float:
     return round(o["lti"] + float((st.get("equity_method") or {}).get("uplift") or 0.0), 1)
 
 
-RHO_MIN_OBS = 5                    # 少于五个观测的相关系数没有信息量，用 0（2026-12-23）
+# 少于五个观测的相关系数没有信息量，用 0（2026-12-23）。目前只取五年历史、最多四个观测，所以实际上总是 0
+RHO_MIN_OBS = 5
 
 
 def growth_margin_rho(g_hist: list, gm_hist: list) -> tuple[float, int]:
@@ -218,9 +219,11 @@ def input_problems(g: dict, st: dict) -> list[str]:
     """拒绝出每股价值的理由（`input_checks.check`）；利息只认毛额标签。"""
     bal, interest = st["balance"], D.series(g, D.INTEREST_GROSS)
     v = lambda c, e: _safe(bal, c, e, None)
+    debts = ("长期债务", "一年内到期债务", "短期借款")
     return input_checks.check({e: dict(
+        reported=any(v(c, e) is not None for c in debts),
         ltd=v("长期债务", e), oncl=v("其他非流动负债", e), assets=v("资产总计", e), interest=interest.get(e),
-        debt=sum(_safe(bal, c, e) for c in ("长期债务", "一年内到期债务", "短期借款"))) for e in st["ends"]})
+        debt=sum(_safe(bal, c, e) for c in debts)) for e in st["ends"]})
 
 
 # 历史取几年（与预测年数解耦）。预测期改 10 年后曾用同一个 nyears 取历史 —— PLTR 2020 年才上市，要 2018 年
@@ -267,7 +270,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
     """
     meta = meta if meta is not None else D.resolve(symbol)   # 注入时不再直连 SEC
     D.assert_non_financial(meta)
-    g = facts if facts is not None else D.facts(meta["cik"])
+    g = D.rd_tags.prefer_standard(facts if facts is not None else D.facts(meta["cik"]))
     st = stmts if stmts is not None else D.statements(g, meta["ticker"], HIST_YEARS, splits=splits)
     inc, bal, cfs, shr = st["income"], st["balance"], st["cashflow"], st["shares"]
     ends = st["ends"]

@@ -191,7 +191,7 @@ def _market(f) -> dict:
         inv = (sum((x.value for k in ("trading_finasset", "equity_method_value") if (x := f(k)) is not None),
                    Decimal(0)) if pre else Decimal(0))
         ev = mc.value + _debt_of(f) - cash.value + minority - inv
-        v = None if ebitda <= 0 else ev / ebitda
+        v = None if ebitda <= 0 or ev <= 0 else ev / ebitda
         out["ev_ebitda"] = (v, [mc, op, da, te, eqp, cash])
     return out
 

@@ -20,6 +20,7 @@ import numpy as np, pandas as pd
 import current_investments
 import debt_tags
 import equity_method
+import rd_tags
 
 MN = 1e6                       # 百万美元
 _GENERIC_UA = {"User-Agent": "Mozilla/5.0"}
@@ -545,7 +546,7 @@ def statements(g: dict, ticker: str, nyears: int = 5, splits: list | None = None
     """归一化三表。返回 DataFrame（行=期末日，列=科目，单位百万美元）+ 抽取诊断。
     splits 给定时不再自行取拆股记录（上游由 Tiingo 日线的 splitFactor 提取）。"""
     sp = splits if splits is not None else split_history(ticker)
-    g = debt_tags.add_debt(current_investments.add_tied(g))
+    g = rd_tags.prefer_standard(debt_tags.add_debt(current_investments.add_tied(g)))
     rev = series(g, TAGS_IS["营业收入"])
     if not rev:
         raise DataError("取不到任何年度营业收入 —— 该公司可能不按 us-gaap 申报，或刚上市。")
@@ -573,7 +574,7 @@ def statements(g: dict, ticker: str, nyears: int = 5, splits: list | None = None
     _fill_cogs_from_fmp(inc, ticker, ends, diag)
     _restricted_cash(g, bal, ends, diag)           # 倒挤之前：扣掉的受限现金由倒挤吸收，恒等不变
     _derive_bs(bal, diag)                          # 内含小计推导 + 倒挤 + 异动警告
-    em = equity_method.reclass(g, bal, inc, ends)  # 倒挤之后：权益法持股移出投入资本
+    em = equity_method.reclass(g, bal, ends)  # 倒挤之后：权益法持股移出投入资本
     if em:
         diag["权益法持股"] = [f"{ends[-1]} 计 {em['value']:,.0f} 百万美元（账面 {em['book']:,.0f}）：{em['note']}"]
     _captive_fin(g, bal, inc, ends, diag)          # 倒挤之后：自营金融应收款移出营运资本

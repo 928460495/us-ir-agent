@@ -38,6 +38,7 @@ def _load_shared(name: str):
 CI = _load_shared("current_investments")
 DT = _load_shared("debt_tags")
 EM = _load_shared("equity_method")
+RT = _load_shared("rd_tags")
 
 FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A")
 MONEY_UNIT, CURRENCY, SHARE_UNIT = "美元", "USD", "股"
@@ -216,7 +217,7 @@ def _cover_page_shares(dei: dict, source_id: str) -> list[Fact]:
 def parse_companyfacts(doc: dict, fye_mmdd: str, source_id: str,
                        notes: list[str] | None = None) -> list[Fact]:
     notes = notes if notes is not None else []
-    gaap = EM.add_value(DT.add_debt(CI.add_tied(doc.get("facts", {}).get("us-gaap", {}))))
+    gaap = RT.prefer_standard(EM.add_value(DT.add_debt(CI.add_tied(doc.get("facts", {}).get("us-gaap", {})))))
     debt_ends = [x["end"] for x in gaap.get(DT.LONG, {}).get("units", {}).get("USD", [])]
     if debt_ends:
         notes += [f"有息负债@{max(debt_ends)}：{n}" for n in DT.notes_for(gaap, max(debt_ends))]

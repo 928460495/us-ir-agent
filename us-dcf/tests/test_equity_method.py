@@ -50,34 +50,30 @@ def _bal(onca=30000.0, lti=0.0):
     return pd.DataFrame({"其他非流动资产": [onca], "长期投资": [lti]}, index=[E])
 
 
-def _inc(gap):
-    """gap：其他经营损益（收益为正），两年。"""
-    ends = ["2024-12-31", E]
-    return pd.DataFrame({"营业收入": [100.0] * 2, "营业成本": [40.0] * 2, "销售及管理费用": [30.0] * 2,
-                         "经营利润": [30.0 + x for x in gap]}, index=ends)
-
-
 KO = dict(EquityMethodInvestments=20235, EquityMethodInvestmentQuotedMarketValue=34286)
 
 
 def test_账面从其他非流动资产移到长期投资_市值差额另加():
     bal = _bal()
-    r = EM.reclass(g(**KO), bal, _inc([-5, -5]), [E])
+    r = EM.reclass(g(**KO), bal, [E])
     assert bal.loc[E, "其他非流动资产"] == 9765 and bal.loc[E, "长期投资"] == 20235
     assert r["uplift"] == 34286 - 20235
 
 
 def test_长期投资标签已含权益法时不重复移():
     bal = _bal(lti=25000.0)
-    r = EM.reclass(g(**KO, LongTermInvestments=25000), bal, _inc([-5, -5]), [E])
+    r = EM.reclass(g(**KO, LongTermInvestments=25000), bal, [E])
     assert bal.loc[E, "长期投资"] == 25000 and bal.loc[E, "其他非流动资产"] == 30000 and r["uplift"] == 14051
 
 
 def test_权益法收益已在经营利润里_不再加回():
     d = g(**KO, IncomeLossFromEquityMethodInvestments=[
-        f(8, end="2024-12-31", start="2024-01-01"), f(9, start="2025-01-01")])
+        f(8, end="2024-12-31", start="2024-01-01"), f(9, start="2025-01-01")],
+        **{t: [f(a, end="2024-12-31", start="2024-01-01"), f(b, start="2025-01-01")] for t, a, b in (
+            ("Revenues", 100, 100), ("CostOfRevenue", 40, 40), ("SellingGeneralAndAdministrativeExpense", 30, 30),
+            ("OperatingIncomeLoss", 38, 39))})
     bal = _bal()
-    r = EM.reclass(d, bal, _inc([8, 9]), ["2024-12-31", E])
+    r = EM.reclass(d, bal, ["2024-12-31", E])
     assert bal.loc[E, "长期投资"] == 0 and r["uplift"] == 0 and "经营利润" in r["note"]
 
 

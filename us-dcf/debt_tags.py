@@ -71,6 +71,8 @@ def choose(v: dict[str, float]) -> tuple[dict[str, float], list[str], list[str]]
             cur = total - short
         else:
             cur, short = total, None
+            if lt in _TOTAL and total > 0:
+                notes.append(f"{_DC} 没有拆出短期借款，全部当作一年内到期从 {lt} 里减去；若其中含商业票据，有息负债可能偏低")
     else:
         used += ([cur_tag] if cur_tag else []) + short_tags
     if cur is not None:

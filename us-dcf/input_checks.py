@@ -19,7 +19,7 @@ REMAINDER_HIST_PP = 0.10           # …且超出本公司往年同一差值的�
 
 def check(by_end: dict[str, dict]) -> list[str]:
     """{期末: {ltd, oncl, assets, debt, interest}} → 拒绝出值的理由；没有疑点为空。
-    `ltd` / `interest` 取不到为 None；`debt` 是三项有息负债合计。"""
+    `ltd` / `interest` 取不到为 None；`debt` 是三项有息负债合计；`reported`：债务标签申报过（可以是 0）。"""
     ends = sorted(by_end)
     if not ends:
         return []
@@ -39,7 +39,8 @@ def check(by_end: dict[str, dict]) -> list[str]:
     if interest and interest > 0 and assets > 0:
         prev = (by_end[ends[-2]].get("debt") or 0) if len(ends) >= 2 else debt
         avg = (debt + prev) / 2
-        if debt <= 0:
+        # 申报为 0 而上年有债务，是当年还清（Skyworks 2026）：照样用平均债务算利率
+        if debt <= 0 and not (prev > 0 and last.get("reported")):
             if interest >= ZERO_DEBT_INTEREST * assets and interest >= ZERO_DEBT_MIN:
                 out.append(f"有息负债为 0，但全年利息支出 {interest:,.0f} 百万美元 —— 债务没取到")
         elif interest / avg > RATE_HI and interest >= ZERO_DEBT_MIN:

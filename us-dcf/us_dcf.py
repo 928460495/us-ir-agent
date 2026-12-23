@@ -34,6 +34,8 @@ def main() -> int:
         cal = C.calibrate(a.ticker, a.years, a.fade_years)
     except D.DataError as e:
         print(f"\n❌ {e}", file=sys.stderr); return 2
+    if cal.get("input_problems"):
+        print("\n❌ 报表输入有疑点，不出每股价值：\n  · " + "\n  · ".join(cal["input_problems"]), file=sys.stderr); return 3
 
     M, CO, dg = cal["meta"], cal["course"], cal["meta"]["diag"]
     print(f"      {M['name']}  SIC {M['sic']} {M['sic_desc']}  财年末 {M['fye']}")
