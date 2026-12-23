@@ -79,7 +79,9 @@ def _header(res: RelvalResult, w: _W) -> None:
     w.row("估值时点", res.as_of.isoformat())
     w.row("行业（回归样本）", f"{res.industry}，样本 {res.sample_size} 家（不含本司）")
     w.row("口径", "PE = 市值 ÷ 归母净利润（优先 TTM）；PB = 市值 ÷ 归母净资产；"
-                  "EV = 市值 + 有息负债 − 现金 + 少数股东权益（与可比坐标表同一口径）")
+                  "EV = 市值 + 有息负债 − 现金 + 少数股东权益"
+                  + (" − 短期投资 − 权益法持股（有同日市值的按市值）" if is_us(res.target.code) else "")
+                  + "（与可比坐标表同一口径）")
     if is_us(res.target.code):
         w.row("期间", "存量（净资产、现金、有息负债、少数股东权益）取最近一期余额；"
                       "流量（利润、EBITDA、营收）取 TTM —— 美股每季披露折旧摊销，TTM 可截到任一季。"
@@ -97,6 +99,10 @@ def _header(res: RelvalResult, w: _W) -> None:
     for n in res.sample_notes:
         w.row("样本说明", n)
     w.gap()
+
+
+EV_FORMULA = {"ev_ebitda": "=({m}*{ebitda}-{debt}+{cash}-{min}+{inv})/{sh}",
+              "ev_sales": "=({m}*{rev}-{debt}+{cash}-{min}+{inv})/{sh}"}
 
 
 def _comps(res: RelvalResult, w: _W) -> None:
@@ -126,6 +132,7 @@ def _comps(res: RelvalResult, w: _W) -> None:
             ("debt", f"有息负债（{amt}）", t.debt, scale),
             ("cash", f"现金（{amt}）", t.cash, scale),
             ("min", f"少数股东权益（{amt}）", t.minority, scale),
+            *([("inv", f"短期投资与权益法持股（{amt}）", t.investments, scale)] if is_us(t.code) else []),
             ("sh", f"总股本（{shu}）", res.shares, scale)]
     if "ev_sales" in kinds:
         rows.append(("rev", f"营收 TTM（{amt}）", t.revenue, scale))
@@ -137,9 +144,9 @@ def _comps(res: RelvalResult, w: _W) -> None:
 
     w.row("倍数", "倍数 P25", "倍数 中位数", "倍数 P75", f"每股 P25（{ps}）", f"每股 中位数（{ps}）",
           f"每股 P75（{ps}）", "倍数 调和平均", f"每股 调和平均（{ps}）", bold=True, fill=P_B)
-    formula = {"pe": "={m}*{np}/{sh}", "pb": "={m}*{eq}/{sh}",
-               "ev_ebitda": "=({m}*{ebitda}-{debt}+{cash}-{min})/{sh}",
-               "ev_sales": "=({m}*{rev}-{debt}+{cash}-{min})/{sh}", "pe_ntm": "={m}*{eps}"}
+    us = is_us(t.code)
+    ev = EV_FORMULA if us else {k: f.replace("+{inv}", "") for k, f in EV_FORMULA.items()}
+    formula = {"pe": "={m}*{np}/{sh}", "pb": "={m}*{eq}/{sh}", **ev, "pe_ntm": "={m}*{eps}"}
     for kind in kinds:
         b = res.comps.get(kind)
         if b is None:

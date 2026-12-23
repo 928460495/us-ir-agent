@@ -19,6 +19,7 @@ import numpy as np, pandas as pd
 
 import current_investments
 import debt_tags
+import equity_method
 
 MN = 1e6                       # 百万美元
 _GENERIC_UA = {"User-Agent": "Mozilla/5.0"}
@@ -571,10 +572,13 @@ def statements(g: dict, ticker: str, nyears: int = 5, splits: list | None = None
     _fill_cogs_from_fmp(inc, ticker, ends, diag)
     _restricted_cash(g, bal, ends, diag)           # 倒挤之前：扣掉的受限现金由倒挤吸收，恒等不变
     _derive_bs(bal, diag)                          # 内含小计推导 + 倒挤 + 异动警告
+    em = equity_method.reclass(g, bal, inc, ends)  # 倒挤之后：权益法持股移出投入资本
+    if em:
+        diag["权益法持股"] = [f"{ends[-1]} 计 {em['value']:,.0f} 百万美元（账面 {em['book']:,.0f}）：{em['note']}"]
     _captive_fin(g, bal, inc, ends, diag)          # 倒挤之后：自营金融应收款移出营运资本
     assert_complete(inc, bal, cfs, ends, diag)     # 关键科目缺期 → 硬失败
     shr = build(TAGS_SHARES, True, scale=MN, splits=sp)   # 股数按拆股还原，单位百万股
-    return dict(income=inc, balance=bal, cashflow=cfs, shares=shr, ends=ends, diag=diag)
+    return dict(income=inc, balance=bal, cashflow=cfs, shares=shr, ends=ends, diag=diag, equity_method=em)
 
 
 # ============================================================

@@ -80,6 +80,9 @@ class PeerObs:
     eps_ntm: Decimal | None = None
     ntm_basis: str = ""
     lags: dict[str, str] = field(default_factory=dict)
+    # 短期投资 + 权益法持股（仅美股，2026-12-23）：收益不在 EBITDA 里，算 EV 时减、换算每股时加回，
+    # 与 DCF 的净负债、非经营资产同一口径。A 股恒为 0
+    investments: Decimal = Decimal(0)
     # 基本面驱动（spec 2026-11-21）：近三个年报 ROE 的平均（不足三年按实有年数，basis 写「2y」等）、
     # TTM EBITDA ÷ TTM 营收
     roe3y: Decimal | None = None
@@ -103,7 +106,7 @@ def _pos(x: Decimal | None) -> bool:
 def _ev(o: PeerObs) -> Decimal | None:
     if o.cash is None or o.minority is None:
         return None
-    return o.market_cap + o.debt - o.cash + o.minority
+    return o.market_cap + o.debt - o.cash + o.minority - o.investments
 
 
 def multiples(o: PeerObs) -> dict[str, Decimal | None]:
@@ -219,13 +222,14 @@ def implied_price(kind: str, mult: Decimal, target: PeerObs,
         if not _pos(target.ebitda) or target.cash is None or target.minority is None:
             return None
         return (mult * target.ebitda - target.debt + target.cash
-                - target.minority) / shares
+                - target.minority + target.investments) / shares
     if kind == "pe_ntm":
         return mult * target.eps_ntm if _pos(target.eps_ntm) else None
     if kind == "ev_sales":
         if not _pos(target.revenue) or target.cash is None or target.minority is None:
             return None
-        return (mult * target.revenue - target.debt + target.cash - target.minority) / shares
+        return (mult * target.revenue - target.debt + target.cash - target.minority
+                + target.investments) / shares
     raise ValueError(kind)
 
 

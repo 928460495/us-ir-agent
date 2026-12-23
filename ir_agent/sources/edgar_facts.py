@@ -37,6 +37,7 @@ def _load_shared(name: str):
 
 CI = _load_shared("current_investments")
 DT = _load_shared("debt_tags")
+EM = _load_shared("equity_method")
 
 FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A")
 MONEY_UNIT, CURRENCY, SHARE_UNIT = "美元", "USD", "股"
@@ -93,6 +94,8 @@ _INSTANT: dict[str, tuple[str, ...]] = {
                     "PropertyPlantAndEquipmentNetExcludingFinanceLeaseRightOfUseAsset"),
     "useright_asset": ("OperatingLeaseRightOfUseAsset",),
     "long_equity_invest": ("EquityMethodInvestments",),
+    # 有同日市值的按市值（us-dcf/equity_method）；可比的 EV 与权益桥用它，long_equity_invest 仍是账面
+    "equity_method_value": (EM.TAG,),
     "goodwill": ("Goodwill",),
     "intangible_asset": ("FiniteLivedIntangibleAssetsNet", "IntangibleAssetsNetExcludingGoodwill"),
     "total_assets": ("Assets",),
@@ -212,7 +215,7 @@ def _cover_page_shares(dei: dict, source_id: str) -> list[Fact]:
 def parse_companyfacts(doc: dict, fye_mmdd: str, source_id: str,
                        notes: list[str] | None = None) -> list[Fact]:
     notes = notes if notes is not None else []
-    gaap = DT.add_debt(CI.add_tied(doc.get("facts", {}).get("us-gaap", {})))
+    gaap = EM.add_value(DT.add_debt(CI.add_tied(doc.get("facts", {}).get("us-gaap", {}))))
     debt_ends = [x["end"] for x in gaap.get(DT.LONG, {}).get("units", {}).get("USD", [])]
     if debt_ends:
         notes += [f"有息负债@{max(debt_ends)}：{n}" for n in DT.notes_for(gaap, max(debt_ends))]
@@ -265,7 +268,7 @@ def _cash_begin(facts: list[Fact]) -> list[Fact]:
 
 MAPPED_TAGS: frozenset[str] = frozenset(
     t for table in (_DURATION, _INSTANT, _SHARES_DURATION, _DA_PARTS)
-    for tags in table.values() for t in tags) | frozenset(_DA_TOTAL) | CI.COMPONENTS | DT.COMPONENTS
+    for tags in table.values() for t in tags) | frozenset(_DA_TOTAL) | CI.COMPONENTS | DT.COMPONENTS | EM.COMPONENTS
 
 
 def slim(doc: dict) -> dict:

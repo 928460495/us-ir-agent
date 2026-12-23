@@ -275,6 +275,9 @@ def obs_from_ledger(code: str, name: str, led: FactLedger, period: str,
     roe = (net_profit / equity_parent
            if net_profit is not None and equity_parent and equity_parent > 0 else None)
     roe3y, roe3y_basis = _roe3y(led, period, as_of)
+    from ir_agent.market import is_us
+    inv = (sum((v for k in ("trading_finasset", "equity_method_value") if (v := bv(k)) is not None), Decimal(0))
+           if is_us(code) else Decimal(0))
     ebitda = eb[0] if eb else None
     margin = ebitda / revenue if ebitda is not None and revenue and revenue > 0 else None
     return PeerObs(code=code, name=name, market_cap=market_cap,
@@ -284,7 +287,7 @@ def obs_from_ledger(code: str, name: str, led: FactLedger, period: str,
                    ebitda=eb[0] if eb else None, roe=roe,
                    growth=growth, growth_basis=gbasis,
                    bs_basis=bs, flow_basis=eb[1] if eb else "", revenue=revenue,
-                   roe3y=roe3y, roe3y_basis=roe3y_basis, ebitda_margin=margin)
+                   roe3y=roe3y, roe3y_basis=roe3y_basis, ebitda_margin=margin, investments=inv)
 
 
 def obs_from_facts(code: str, name: str, facts: dict, period: str,

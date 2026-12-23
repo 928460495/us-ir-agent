@@ -197,6 +197,11 @@ def other_cost_hist(resid: list) -> list:
     return [None if x is None or not np.isfinite(x) else round(-float(x), 4) for x in resid]
 
 
+def nonop_assets(o: dict, st: dict) -> float:
+    """非经营资产 = 长期投资（含权益法持股账面）+ 权益法持股市值高出账面的部分（`equity_method`）。"""
+    return round(o["lti"] + float((st.get("equity_method") or {}).get("uplift") or 0.0), 1)
+
+
 RHO_MIN_OBS = 5                    # 少于五个观测的相关系数没有信息量，用 0（2026-12-23）
 
 
@@ -479,7 +484,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
                  # 州税可在联邦税前扣除，所以不是简单相加。用 21% 会让终值 NOPAT
                  # 高估 5.06%，而终值占 EV 约 67–75%。
                  g=g_term, t_term=.25, midyear=1, roll=roll,
-                 nonop=round(o["lti"], 1), mi_mode=2,
+                 nonop=nonop_assets(o, st), nonop_note=(st.get("equity_method") or {}).get("note", ""), mi_mode=2,
                  rd_cap=1, rd_life=_life,
                  # 终值 ROIC 默认收敛至 WACC + 溢价、终值 Beta 向 1（spec 2026-11-16，Damodaran / 麦肯锡 RONIC）
                  roic_mode=2, beta_term=1.0),
