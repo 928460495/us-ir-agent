@@ -12,6 +12,7 @@ FINC6021 方法在本层的落点：
 from __future__ import annotations
 import datetime as dt
 import numpy as np, pandas as pd
+import input_checks
 import us_data as D
 import us_rates as R_
 import valuation_lib as VL
@@ -191,6 +192,27 @@ def anchor_interim(itm: dict | None, enabled: bool = True) -> tuple[dict | None,
                                      "cogs_mode", "one_off", "gm_ytd")}}, None
 
 
+RHO_MIN_OBS = 5                    # 少于五个观测的相关系数没有信息量，用 0（2026-12-23）
+
+
+def growth_margin_rho(g_hist: list, gm_hist: list) -> tuple[float, int]:
+    """历史营收增速与同年毛利率的相关系数、观测数。`gm_hist` 比 `g_hist` 多最早一年。"""
+    gm = gm_hist[1:]
+    n = min(len(g_hist), len(gm))
+    if n < RHO_MIN_OBS or np.std(g_hist) == 0 or np.std(gm) == 0:
+        return 0.0, n
+    return float(np.corrcoef(g_hist, gm)[0, 1]), n
+
+
+def input_problems(g: dict, st: dict) -> list[str]:
+    """拒绝出每股价值的理由（`input_checks.check`）；利息只认毛额标签。"""
+    bal, interest = st["balance"], D.series(g, D.INTEREST_GROSS)
+    v = lambda c, e: _safe(bal, c, e, None)
+    return input_checks.check({e: dict(
+        ltd=v("长期债务", e), oncl=v("其他非流动负债", e), assets=v("资产总计", e), interest=interest.get(e),
+        debt=sum(_safe(bal, c, e) for c in ("长期债务", "一年内到期债务", "短期借款"))) for e in st["ends"]})
+
+
 # 历史取几年（与预测年数解耦）。预测期改 10 年后曾用同一个 nyears 取历史 —— PLTR 2020 年才上市，要 2018 年
 # 报表，关键科目缺失拒绝出模型（2026-11-17）。
 HIST_YEARS = 5
@@ -335,11 +357,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
     # ---------- 增长与毛利的历史统计 ----------
     g_hist = [float(rev[ends[i]] / rev[ends[i - 1]] - 1) for i in range(1, len(ends))]
     gm_mean = float(np.mean(gm_hist[-3:]))
-    _rho = 0.0
-    if len(g_hist) >= 3:
-        gm_al = gm_hist[1:]
-        if np.std(g_hist) > 0 and np.std(gm_al) > 0:
-            _rho = float(np.corrcoef(g_hist, gm_al)[0, 1])
+    _rho, _rho_n = growth_margin_rho(g_hist, gm_hist)
 
     # ---------- 期初余额 ----------
     o = {}
@@ -385,7 +403,8 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
     zdec = VL.z_decomposition(o["ca"] - o["cl"], o["re"], _safe(inc, "经营利润", last),
                               mktcap, o["tl"], float(rev[last]), o["ta"])
     kdinfo = VL.cost_of_debt(rf, z, spread_fn=lambda rating: R_.spread(rating, as_of, spread_lookup))
-    kd_implied = VL.implied_cost_of_debt(_safe(inc, "利息支出", last), o["std"] + o["cur"], o["ltd"])
+    # 利息没取到时不当 0（隐含利率会变成 0%），给 nan 让债务成本退到合成评级
+    kd_implied = VL.implied_cost_of_debt(_safe(inc, "利息支出", last, np.nan), o["std"] + o["cur"], o["ltd"])
 
     # ---------- FINC6021：可持续增长率交叉校验 ----------
     eqs = [_safe(bal, "归母权益", e) for e in ends]
@@ -482,7 +501,8 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
                  year=1, use_capex=0.0, use_debt=0.0,
                  build_years=min(3, nyears), disc_years=0.0,
                  buyback_pct=round(buyback, 5)),
-        _rho=round(_rho, 3),
+        _rho=round(_rho, 3), _rho_n=_rho_n,
+        input_problems=input_problems(g, st),
         rev={e: float(rev[e]) for e in ends},
         # 各年营业成本：ir-agent 的 assume._base_margin_of 按年度从 rev / cogs 算基期毛利率
         cogs={e: float(_safe(inc, "营业成本", e)) for e in ends},

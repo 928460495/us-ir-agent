@@ -405,7 +405,8 @@ def run(path: str, hist: dict | None = None, n: int | None = None,
     if hist:
         hn={"sd_g":f"历史增速标准差 {hist.get('sd_growth',0)*100:.1f}pp",
             "sd_m":f"历史毛利率标准差 {hist.get('sd_margin',0)*100:.1f}pp",
-            "rho":f"历史相关系数 {hist.get('rho',0):+.3f}（{hist.get('rho_n',0)} 个年度观测）"}
+            "rho":(f"历史相关系数 {hist.get('rho',0):+.3f}（{hist.get('rho_n',0)} 个年度观测）" if hist.get('rho_n',0)>=5
+                   else f"历史只有 {hist.get('rho_n',0)} 个年度观测，不足五个，相关系数用 0")}
     res=simulate(inp, P)
     zero={k:(0.0 if str(k).startswith("sd_") else v) for k,v in P.items()}; zero["n_paths"]=1
     base_ps=float(simulate(inp, zero)["ps"][0])

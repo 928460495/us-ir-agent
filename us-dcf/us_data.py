@@ -258,6 +258,8 @@ TAGS_IS = {
     "少数股东损益": ["NetIncomeLossAttributableToNoncontrollingInterest"],
     "归母净利润": ["NetIncomeLoss"],
 }
+# 利息支出的毛额标签（不含净额 InterestIncomeExpenseNet，那是利息收入减支出）：输入检查用
+INTEREST_GROSS = ["InterestExpense", "InterestExpenseDebt", "InterestExpenseNonoperating"]
 TAGS_BS = {   # 时点数
     # INTC 2021–2023 只申报含受限资金的口径（受限部分很小，可接受）
     "现金及等价物": ["CashAndCashEquivalentsAtCarryingValue",

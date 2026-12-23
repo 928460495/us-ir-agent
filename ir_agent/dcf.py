@@ -461,6 +461,7 @@ def _calibrate_us(D, C, code: str, as_of: date, ledger, years: int, us_ctx: dict
         raise
     except Exception as e:                                   # noqa: BLE001
         raise DcfUnavailable(f"{code} 无法建模：{e.__class__.__name__}: {e}") from e
+    _refuse_bad_inputs(code, cal)
     # us-dcf 的抽取诊断（换源 / 缺失 / 跨标签补缺 / 推导）交出来：XBRL 不单列营业成本时它会
     # 从 FMP 补数，那部分既不同源也不受分析时点约束，不能再写「同源」（审查发现）
     diag = (cal.get("meta") or {}).get("diag") or {}
@@ -470,9 +471,23 @@ def _calibrate_us(D, C, code: str, as_of: date, ledger, years: int, us_ctx: dict
     notes = [head + f"；行情：现价取账本，日线与拆股取 {mi.get('px_src') or 'Tiingo'}，标普 500 取 FRED"]
     notes += [f"引擎诊断「{k}」：" + "；".join(str(x) for x in v[:6]) + ("…" if len(v) > 6 else "")
               for k, v in diag.items() if k not in ("拆股", "换源") and v]
+    notes += [x for x in [_rho_note(cal)] if x]
     notes += ["⚠ " + w for w in M.reconcile(cal["stmts"] | {"ends": cal["periods"]["annual"]},
                                              ledger, as_of, us_ctx["fye"])]
     return cal, notes, cal["stmts"]
+
+
+def _refuse_bad_inputs(code: str, cal: dict) -> None:
+    """输入有疑点就拒绝出每股价值。校准在填假设之前，所以人不会先签完再发现。"""
+    if cal.get("input_problems"):
+        raise DcfUnavailable(f"{code} 的报表输入有疑点，不出每股价值：" + "；".join(cal["input_problems"]))
+
+
+def _rho_note(cal: dict) -> str:
+    n = cal.get("_rho_n")
+    if n is None or n >= 5 or cal.get("_rho"):
+        return ""
+    return f"蒙特卡洛里营收增速与毛利率的相关系数用 0：历史只有 {n} 个年度观测，不足五个，估不准"
 
 
 def _price_notes(meta: dict) -> tuple[list[str], list[str]]:
