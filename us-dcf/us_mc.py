@@ -210,7 +210,8 @@ def simulate(inp: dict, P: dict) -> dict:
           - o["现金及等价物"] - o["短期投资"])
     carry = ((o["短期借款"] + o["一年内到期债务"] + o["长期债务"]) * G["有息负债利率"]
              - (o["现金及等价物"] + o["短期投资"]) * G["现金收益率"]) * (1 - tax) * rl
-    nd = nd - real + carry + D["期间已付分红与回购"]      # 与 verify.recompute 同式：年末净负债推算到评估日
+    paid = D["期间已付分红与回购"]
+    nd = nd if paid is None else nd - real + carry + paid      # 与 verify.recompute 同式：年末净负债推算到评估日
     fin_pv = (F["增发股数（百万股）"] * F["增发价（美元/股）"] * (1 - F["增发费用率"])) \
         / (1 + W) ** F["桥接折现年数"]
     gx = ev - nd + D["非经营资产（加回）"] + fin_pv

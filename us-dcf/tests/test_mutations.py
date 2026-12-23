@@ -11,14 +11,25 @@
 from __future__ import annotations
 
 import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
 from openpyxl import load_workbook
 
+import us_build as B
 import us_verify as V
+from conftest import load_cal
 
-FIX = Path(__file__).parent / "fixtures" / "AAPL_DCF.xlsx"
+# 用当前代码从固定输入现建：样本文件 AAPL_DCF.xlsx 是旧口径，只留给「旧工作簿照旧能验」的测试
+FIX = Path(tempfile.mkdtemp(prefix="us_mut_")) / "AAPL_DCF.xlsx"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _built():
+    B.build(load_cal(), str(FIX))
+    yield
+    shutil.rmtree(FIX.parent, ignore_errors=True)
 
 
 def _rows(ws) -> dict:
@@ -91,7 +102,7 @@ MUTATIONS = {
     "股数漏回购": lambda wb: wb["4_CashFlow"].__setitem__("G30", f"={_a(wb, '摊薄股数（百万股）')}+G29"),
     "终值漏降级保护": _drop_degrade,
     "净负债误加租赁负债": lambda wb: _append(
-        "5_DCF", f"B{_rows(wb['5_DCF'])['减：净负债（基期）']}",
+        "5_DCF", f"B{_rows(wb['5_DCF'])['减：净负债（推算到评估日）']}",
         f"+{_a(wb, '（备查）经营租赁负债 — 非流动')}")(wb),
     "IC退回NWC加PPE": _ic_back_to_nwc_ppe,
     "生效IC忽略研发资本": lambda wb: (lambda d, m: d.cell(m["生效投入资本 IC"], 2, f"=B{m['投入资本 IC（申报口径）']}"))(

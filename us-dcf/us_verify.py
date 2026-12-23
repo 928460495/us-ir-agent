@@ -207,11 +207,11 @@ def read_inputs(path: str) -> dict:
     except KeyError:
         dcf["终值 Beta（向 1 收敛）"] = dcf["Beta（5年对标普500回归+Blume）"]
 
-    # 净负债推算到评估日（2026-12-24）。旧工作簿没有这一行：按没有分红回购读
+    # 净负债推算到评估日（2026-12-24）。旧工作簿没有这一行（None）：照它自己的口径用年末净负债
     try:
         dcf["期间已付分红与回购"] = float(g("期间已付分红与回购（百万美元）"))
     except KeyError:
-        dcf["期间已付分红与回购"] = 0.0
+        dcf["期间已付分红与回购"] = None
 
     def steady(lbl):
         return float(a.cell(_find(am, lbl), 1 + scen).value)
@@ -439,7 +439,8 @@ def recompute(inp: dict):
           - src["现金及等价物"] - src["短期投资"])
     # 评估日净负债 = 年末净负债 − 期间 FCFF + 期间税后利息 + 实际付出的分红回购（只有付出去的钱才离开公司）
     carry = (rows[0]["ie"] - rows[0]["ii"]) * (1 - t) * rl
-    nd = nd0 - real + carry + D["期间已付分红与回购"]
+    paid = D["期间已付分红与回购"]
+    nd = nd0 if paid is None else nd0 - real + carry + paid
     fin_pv = (F["增发股数（百万股）"] * F["增发价（美元/股）"] * (1 - F["增发费用率"])) \
         / (1 + w) ** F["桥接折现年数"]
     gx = ev - nd + D["非经营资产（加回）"] + fin_pv
