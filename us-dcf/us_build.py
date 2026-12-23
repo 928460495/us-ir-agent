@@ -593,6 +593,7 @@ def build(cal: dict, path: str) -> dict:
            "明细期仍用历史有效税率（见上方自动校准）"),
           ("期中折现开关（1=是 0=否）", DC["midyear"], "0", "现金流全年均匀发生时取 1"),
           ("估值基准日滚动年数", DC["roll"], "0.000", f"{ENDS[-1]} → {M['asof']}（非 12-31 财年在此体现）"),
+          ("期间已付分红与回购（百万美元）", DC.get("paid", 0.0), NUM, DC.get("paid_note") or "财年末到评估日实际付出的分红与回购"),
           ("非经营资产（加回）", DC["nonop"], NUM, "长期有价证券与权益法持股；短期投资已在净负债中扣除"
              + (f"。权益法持股：{DC['nonop_note']}" if DC.get("nonop_note") else "")),
           ("少数股东扣除方式（1=账面 2=价值）", DC["mi_mode"], "0", "价值法按其利润分成折算"),
@@ -1236,10 +1237,20 @@ def _dcf_sheet(wb, cal, path):
     EVr = r; r = put(r, "企业价值 EV（滚动至评估日）",
                      f"=B{EV0}*(1+B{WCr})^B{RLr}-B{FFr}*B{RLr}*(1+B{WCr})^(B{RLr}/2)", NUM, True,
                      "滚动后扣除财年末至评估日已实现的自由现金流")
-    NDr = r; r = put(r, "减：净负债（基期）",
+    ND0r = r; r = put(r, "净负债（基期年末）",
                      f"={A}!B{OR_['短期借款']}+{A}!B{OR_['一年内到期债务']}+{A}!B{OR_['长期债务']}"
                      f"-{A}!B{OR_['现金及等价物']}-{A}!B{OR_['短期投资']}", NUM, False,
                      "经营租赁负债【不】计入 —— ASC 842 下租金已在 EBIT 内扣除，再计入即重复扣")
+    CYr = r; r = put(r, "期间税后净利息",
+                     f"=(({A}!B{OR_['短期借款']}+{A}!B{OR_['一年内到期债务']}+{A}!B{OR_['长期债务']})*{A}!B{GR['有息负债利率']}"
+                     f"-({A}!B{OR_['现金及等价物']}+{A}!B{OR_['短期投资']})*{A}!B{GR['现金收益率']})*(1-B{TXr})*B{RLr}",
+                     NUM, False, "首年利息口径 × 已过年数")
+    PDr = r; r = put(r, "期间已付分红与回购", f"={A}!B{DR['期间已付分红与回购（百万美元）']}", NUM, False,
+                     "实际付出去的钱，离开了公司", True)
+    NBr = r; r = put(r, "净负债（基期年末 + 期间利息与分红回购，未减期间现金流）", f"=B{ND0r}+B{CYr}+B{PDr}", NUM, False,
+                     "敏感性表用它：期间现金流在 EV 与净负债里一减一加，抵消")
+    NDr = r; r = put(r, "减：净负债（推算到评估日）", f"=B{NBr}-B{FFr}*B{RLr}*(1+B{WCr})^(B{RLr}/2)", NUM, False,
+                     "期间自由现金流已从 EV 扣除，它留在公司里，减少净负债")
     NOr = r; r = put(r, "加：非经营资产", f"={A}!B{DR['非经营资产（加回）']}", NUM, False,
                      "长期有价证券与权益法投资（短期投资已在净负债中扣除）", True)
     FNr = r; r = put(r, "加：增发募资净额（现值）",
@@ -1314,16 +1325,15 @@ def _dcf_sheet(wb, cal, path):
             tv = (f"IF({deg},{nopat}/{wt},"
                   f"$B${TEr}*(1+{col}${SHROW})*(1-$B${TTr})*(1-{rr_})/({wt}-{col}${SHROW}))")
             tvpv = f"({tv})/(1+$A{r})^({NY}-0.5*$B${MYr})"
-            ev = (f"(({pv})+{tvpv})*(1+$A{r})^$B${RLr}"
-                  f"-$B${FFr}*$B${RLr}*(1+$A{r})^($B${RLr}/2)")
-            gx = f"({ev}-$B${NDr}+$B${NOr}+$B${FNr})"
+            ev = f"(({pv})+{tvpv})*(1+$A{r})^$B${RLr}"      # 期间现金流不扣，净负债也不减它（NBr）
+            gx = f"({ev}-$B${NBr}+$B${NOr}+$B${FNr})"
             eq = (f"{gx}*(1-IF($B${MMr}=1,0,$B${MSr}))-IF($B${MMr}=1,{A}!$B${OR_['少数股东权益']},0)"
                   f"-{A}!$B${OR_['夹层权益']}")
             cc = w.cell(r, 2 + i, f"=({eq})/$B${SHr}"); cc.font = F_FX; cc.number_format = USD
         r += 1
     w.cell(r, 1, "★ 中心格（生效 WACC，且 g = 生效值）应等于上方「每股内在价值」").font = Font(size=9, color="006400")
 
-    _engine(wb, cal, dict(WC=WCr, GT=GTr, MY=MYr, RL=RLr, TT=TTr, ND=NDr, NO=NOr, FN=FNr,
+    _engine(wb, cal, dict(WC=WCr, GT=GTr, MY=MYr, RL=RLr, TT=TTr, ND=NBr, NO=NOr, FN=FNr,
                           BE=BEr, BT=BTr, ER=ERr, WD=WDr,
                           MM=MMr, MS=MSr, SH=SHr, PS=PSr, GSTART=r + 2, DCF=w))
     wb.save(path)
@@ -1526,9 +1536,8 @@ def _engine(wb, cal, D_):
                 w[f"{SC['PVTV']}{r}"] = (f"={SC['TV']}{r}/(1+{wexp})"
                                          f"^({NY}-0.5*$B${AR['期中折现开关']})")
                 w[f"{SC['EV0']}{r}"] = f"={SC['PV']}{r}+{SC['PVTV']}{r}"
-                w[f"{SC['EV']}{r}"] = (f"={SC['EV0']}{r}*(1+{wexp})^$B${AR['滚动年数']}"
-                                       f"-{yc(1,10)}{r}*$B${AR['滚动年数']}"
-                                       f"*(1+{wexp})^($B${AR['滚动年数']}/2)")
+                # 期间现金流不在这里扣，锚点「净负债」也没减它，两边抵消
+                w[f"{SC['EV']}{r}"] = f"={SC['EV0']}{r}*(1+{wexp})^$B${AR['滚动年数']}"
                 w[f"{SC['GX']}{r}"] = (f"={SC['EV']}{r}-$B${AR['净负债']}+$B${AR['非经营资产']}"
                                        f"+$B${AR['募资净额现值']}")
                 w[f"{SC['MI']}{r}"] = (f"=IF($B${AR['少数股东方式']}=1,$B${AR['账面少数股东权益']},"

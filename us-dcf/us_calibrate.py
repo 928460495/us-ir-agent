@@ -429,6 +429,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
     fc_last = _safe(inc, "研发费用", last) + (sga_hist[-1] if np.isfinite(sga_hist[-1]) else 0) * rev[last]
     dol = VL.dol(fc_last, _safe(inc, "经营利润", last), taxr, _safe(cfs, "折旧摊销合计", last))
 
+    paid, paid_note = D.paid_since(g, last)
     # ---------- 估值基准日滚动（非 12-31 财年在这里体现）----------
     today = as_of or dt.date.today()
     fy_end = dt.date(int(last[:4]), int(last[5:7]), int(last[8:10]))
@@ -487,6 +488,8 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
                  # 州税可在联邦税前扣除，所以不是简单相加。用 21% 会让终值 NOPAT
                  # 高估 5.06%，而终值占 EV 约 67–75%。
                  g=g_term, t_term=.25, midyear=1, roll=roll,
+                 # 净负债从年末推算到评估日：减期间自由现金流、加税后利息与实际分红回购（2026-12-24）
+                 paid=paid, paid_note=paid_note,
                  nonop=nonop_assets(o, st), nonop_note=(st.get("equity_method") or {}).get("note", ""), mi_mode=2,
                  rd_cap=1, rd_life=_life,
                  # 终值 ROIC 默认收敛至 WACC + 溢价、终值 Beta 向 1（spec 2026-11-16，Damodaran / 麦肯锡 RONIC）

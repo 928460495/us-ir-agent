@@ -207,6 +207,12 @@ def read_inputs(path: str) -> dict:
     except KeyError:
         dcf["终值 Beta（向 1 收敛）"] = dcf["Beta（5年对标普500回归+Blume）"]
 
+    # 净负债推算到评估日（2026-12-24）。旧工作簿没有这一行：按没有分红回购读
+    try:
+        dcf["期间已付分红与回购"] = float(g("期间已付分红与回购（百万美元）"))
+    except KeyError:
+        dcf["期间已付分红与回购"] = 0.0
+
     def steady(lbl):
         return float(a.cell(_find(am, lbl), 1 + scen).value)
     # ROIC 溢价：DR 这一格默认是公式（取稳态区当前情景）；被人改成数字时以数字为准
@@ -427,9 +433,13 @@ def recompute(inp: dict):
     pvtv = tv / (1 + w) ** (ny - 0.5 * my)
     ev0 = pv + pvtv
     rl = D["估值基准日滚动年数"]
-    ev = ev0 * (1 + w) ** rl - rows[0]["fcff"] * rl * (1 + w) ** (rl / 2)
-    nd = (src["短期借款"] + src["一年内到期债务"] + src["长期债务"]
+    real = rows[0]["fcff"] * rl * (1 + w) ** (rl / 2)       # 期间已实现 FCFF：从 EV 里出去，留在公司的现金里
+    ev = ev0 * (1 + w) ** rl - real
+    nd0 = (src["短期借款"] + src["一年内到期债务"] + src["长期债务"]
           - src["现金及等价物"] - src["短期投资"])
+    # 评估日净负债 = 年末净负债 − 期间 FCFF + 期间税后利息 + 实际付出的分红回购（只有付出去的钱才离开公司）
+    carry = (rows[0]["ie"] - rows[0]["ii"]) * (1 - t) * rl
+    nd = nd0 - real + carry + D["期间已付分红与回购"]
     fin_pv = (F["增发股数（百万股）"] * F["增发价（美元/股）"] * (1 - F["增发费用率"])) \
         / (1 + w) ** F["桥接折现年数"]
     gx = ev - nd + D["非经营资产（加回）"] + fin_pv
@@ -441,7 +451,7 @@ def recompute(inp: dict):
                       roic=roic, rr=rr, nopat=nopat,
                       roic_mode=D["终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）"],
                       degrade=1.0 if degrade else 0.0, tf=tf, tv=tv, pv=pv, pvtv=pvtv,
-                      ev0=ev0, ev=ev, nd=nd, fin_pv=fin_pv, gx=gx, mi=mi_ded, mz=src["夹层权益"], eq=eqv,
+                      ev0=ev0, ev=ev, nd=nd, nd0=nd0, fin_pv=fin_pv, gx=gx, mi=mi_ded, mz=src["夹层权益"], eq=eqv,
                       ps=eqv / sh0, sh=sh0, tw=pvtv / ev0)
 
 
