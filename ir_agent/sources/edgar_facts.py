@@ -51,7 +51,8 @@ _DURATION: dict[str, tuple[str, ...]] = {
     # 公司自报的毛利：勾稽「毛利 = 营业收入 − 营业成本」用它做独立核对
     "gross_profit": ("GrossProfit",),
     "rd_expense": ("ResearchAndDevelopmentExpense",
-                   "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"),
+                   "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost",
+                   "ResearchAndDevelopmentExpenseSoftwareExcludingAcquiredInProcessCost"),
     "sga_expense": ("SellingGeneralAndAdministrativeExpense",),
     "selling_expense": ("SellingAndMarketingExpense",),
     "admin_expense": ("GeneralAndAdministrativeExpense",),
