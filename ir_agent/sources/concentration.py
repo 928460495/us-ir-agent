@@ -156,19 +156,32 @@ _YEAR = re.compile(r"\b(20\d\d)\b")
 MAX_PASSAGES = 5
 
 
-def add_passages(c: Concentration, text: str, year: int) -> Concentration:
+# 「除了某某没有」「某分部里没有」说明不了整家公司没有；拿不准的只留原句
+_BUT = re.compile(r"(?i)\b(?:other than|except|excluding|besides|apart from|aside from|segments?|divisions?|in our)\b")
+_TURN = re.compile(r"(?i)[;；]|\b(?:while|whereas|although|though|but|however)\b")
+
+
+def _says_none(s: str) -> bool:
+    """这句话是不是说整家公司没有占收入 10% 以上的客户（占应收账款的不算）。"""
+    if _BUT.search(s):
+        return False
+    return any(_NO.search(x) and _TEN.search(x) and _REV.search(x) for x in _TURN.split(s))
+
+
+def add_passages(c: Concentration, text: str, year: int, *, early: bool = False) -> Concentration:
     """10-K 正文里提到「10% 客户」的句子原样留下；明说本年没有 10% 收入客户的，记为「公司写明没有」。
-    只提往年的不算；「没有**其他**客户」说明另有大客户，也不算。"""
+    只提往年的不算；「没有**其他**客户」说明另有大客户，也不算。
+    `early`：财年在一、二月结束，有的公司把它叫作上一年 —— 上一年的句子也留下，但不据此写「没有」。"""
     for s in _SENT.split(text or ""):
         s = s.strip()
         if not (_WHOM.search(s) and _TEN.search(s)) or len(s) > 600:
             continue
         years = {int(y) for y in _YEAR.findall(s)}
-        if years and max(years) < year:
+        if years and max(years) < year - early:
             continue
         if s not in c.passages and len(c.passages) < MAX_PASSAGES:
             c.passages.append(s)
-        if _NO.search(s) and _REV.search(s) and "客户" not in c.none:
+        if _says_none(s) and not (years and max(years) < year) and "客户" not in c.none:
             c.none.append("客户")
     return c
 
