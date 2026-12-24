@@ -162,6 +162,9 @@ def catalog_label(key: str) -> str:
     from ir_agent.sources import segments
     if (lab := segments.label(key)):
         return lab
+    from ir_agent.sources import concentration
+    if (lab := concentration.label(key)):
+        return lab
     from ir_agent.sources.xbrl_instance import label as seg_label
     if (lab := seg_label(key)):
         return lab
