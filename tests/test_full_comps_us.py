@@ -189,3 +189,35 @@ def test_同一SIC不足四家时退到三位码再退到全行业(r):
     human, _p, _e = full._load_comps("AAPL", r, AS_OF, None)
     # 同码 + 上位码只有 P3 一家有市值 → 退到 357x：P4 / P5 市值更近但不在 357x，不选
     assert set(r.comps_codes) == {"P1", "P2", "P3", "P6", "P7"} and "357" in human
+
+def test_按主营业务归类_先用同SIC占名额_上下游不进(r, tmp_path, monkeypatch):
+    from ir_agent.sources import tenk
+    for t, b in r.peer_books.items():
+        b.sids = {"submissions": t}
+    r.sec_meta = {"submissions_sid": "AAPL"}
+    r.store = SimpleNamespace(root=tmp_path, load=lambda sid: SimpleNamespace(payload=sid))
+    r.annual_url = "10-K"
+    monkeypatch.setattr(tenk, "business_opening", lambda sub, store, as_of: f"{sub} makes smartphones" if sub != "P4" else "")
+    asked = []
+
+    def ask(p):
+        asked.append(p)
+        return "\n".join(f"归类: P{i} | {'上下游' if i == 3 else '同业务'} | 「smartphones」 | 手机" for i in range(1, 9) if i != 4)
+    r.ask_peers = ask
+    human, prompt, err = full._load_comps("AAPL", r, AS_OF, None)
+    assert "P3" not in r.comps_codes and "P4" not in r.comps_codes and len(r.comps_codes) == 6 and not err
+    assert "P4 P4：" not in asked[0] and "同业务：手机" in human and "可比公司选取规则已更新" in human and "同业务" in prompt
+    codes, r.ask_peers = r.comps_codes, None
+    full._load_comps("AAPL", r, AS_OF, None)
+    assert r.comps_codes == codes and len(asked) == 1
+
+
+def test_业务介绍开头_取年报正文不取小标题(monkeypatch):
+    from pathlib import Path
+
+    from ir_agent.sources import edgar, tenk
+    html = (Path(__file__).parent / "fixtures/edgar/aapl_10k_excerpt.htm").read_text(encoding="utf-8", errors="ignore")
+    monkeypatch.setattr(tenk, "latest_10k", lambda *a: SimpleNamespace(url="u"))
+    monkeypatch.setattr(edgar, "get_text", lambda *a, **k: (html, "sid"))
+    got = tenk.business_opening({"cik": "1"}, None, AS_OF)
+    assert "smartphones" in got and len(got) <= 900

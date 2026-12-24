@@ -224,3 +224,17 @@ def company_domain(text: str, names: tuple[str, ...] = ()) -> str | None:
                 continue
             return dom
     return None
+
+
+def business_opening(sub: dict, store, as_of: date, limit: int = 900) -> str:
+    """最新一份 10-K 业务介绍（Item 1）的开头，给可比公司归类用；没有 10-K 或没抽到时为空串。"""
+    from ir_agent.sources import edgar
+
+    k = latest_10k(sub, str(sub.get("cik") or ""), as_of)
+    if k is None:
+        return ""
+    html, _ = edgar.get_text(k.url, {}, "sec_10k", store)
+    body = max(_bodies(_FOOTER.sub("", html_text(html)), "1"), key=len, default="")
+    lines = [x.strip() for x in body.split("\n")]
+    prose = " ".join(x for x in lines if len(x) > 60)       # 小标题、目录行不要
+    return prose[:limit]

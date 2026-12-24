@@ -55,4 +55,4 @@ def test_美股可比在行业同业缺失时说明原因且不碰东财(no_cn, 
 def test_美股确定性分析层不调用A股数据源(no_cn, us_sources, tmp_path):
     md, pr, skipped = full._analyse_facts("AAPL", _r(tmp_path), AS_OF, tmp_path)
     assert not any("A 股数据源" in s for s in skipped), skipped
-    assert set(md) == {"宏观", "折现率输入", "商业周期", "行业", "可比", "外部资料"}
+    assert set(md) == {"宏观", "折现率输入", "集中度", "商业周期", "行业", "可比", "外部资料"}
