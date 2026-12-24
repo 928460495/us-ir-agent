@@ -221,3 +221,20 @@ def test_业务介绍开头_取年报正文不取小标题(monkeypatch):
     monkeypatch.setattr(edgar, "get_text", lambda *a, **k: (html, "sid"))
     got = tenk.business_opening({"cik": "1"}, None, AS_OF)
     assert "smartphones" in got and len(got) <= 900
+
+
+def test_同SIC再多也给同大行业其他码留名额(monkeypatch):
+    # 高通是 SIC 3663，英伟达 3674 有二十多家同码公司，高通此前连候选都进不了（2026-12-24 真数据）
+    from decimal import Decimal
+
+    from ir_agent.comparables import Sized
+    from ir_agent.sources import tenk
+    monkeypatch.setattr(tenk, "business_opening", lambda sub, store, as_of: "chips")
+    pool = [Sized("ME", "Me", Decimal(1000)), *(Sized(f"S{i}", "s", Decimal(900 - i)) for i in range(30))]
+    other = [Sized(f"X{i}", "x", Decimal(990 - i * 200)) for i in range(5)] + [Sized("X9", "x", Decimal(1))]
+    books = {s.code: SimpleNamespace(sids={"submissions": "s"}) for s in [*pool, *other]}
+    r = SimpleNamespace(peer_books=books, store=SimpleNamespace(load=lambda sid: SimpleNamespace(payload=sid)), sec_meta={},
+                        peer_set=SimpleNamespace(target_name="Me"))
+    _, got = full._us_candidates("ME", r, AS_OF, pool, [s for s in [*pool, *other] if s.code != "ME"])
+    codes = [c.sized.code for c in got]
+    assert codes[:20] == [f"S{i}" for i in range(20)] and set(codes[20:]) == {f"X{i}" for i in range(5)}

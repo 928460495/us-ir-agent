@@ -1831,18 +1831,19 @@ def _comps_pool(sized: list, books: dict, target_sic: str) -> tuple[list, str]:
 
 
 def _us_candidates(code: str, r, as_of: date, pool: list, sized: list) -> tuple:
-    """美股送去归类的公司：同 SIC 里市值最近的先占名额，不足再从整个 FF49 行业补；业务用各家 10-K 业务介绍的开头。
+    """美股送去归类的公司：同 SIC 里市值最近的 20 家，另加整个 FF49 行业里市值最近的五家（高通与英伟达的
+    SIC 就不同），同 SIC 不足时多补；业务用各家 10-K 业务介绍的开头。
     单家没取到的不送（记作没归类），不影响其余。"""
     from concurrent.futures import ThreadPoolExecutor
 
     from ir_agent.comparables import Sized
-    from ir_agent.peer_match import NEAR, Candidate, by_distance
+    from ir_agent.peer_match import NEAR, OTHER_SIC, Candidate, by_distance
     from ir_agent.sources import tenk
 
     me = next((s for s in pool if s.code == code), Sized(code, r.peer_set.target_name, Decimal(0)))
     near = by_distance(me, pool)[:NEAR]
-    have = {s.code for s in near}
-    near += [s for s in by_distance(me, [*sized, me]) if s.code not in have][:NEAR - len(near)]
+    same = {s.code for s in pool}
+    near += [s for s in by_distance(me, [*sized, me]) if s.code not in same][:max(OTHER_SIC, NEAR - len(near))]
 
     def opening(sub_sid) -> str:
         try:

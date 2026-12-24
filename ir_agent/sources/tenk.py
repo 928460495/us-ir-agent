@@ -31,6 +31,10 @@ _ITEMS = {"business": "1", "risks": "1A", "outlook": "7", "market_risk": "7A"}
 _ANY_ITEM = re.compile(r"(?im)^\s*item\s+(\d{1,2}[a-c]?)\b\.?")
 # 页脚，如「Apple Inc. | 2025 Form 10-K | 20」
 _FOOTER = re.compile(r"(?im)^.{0,80}\|\s*\d{4}\s+form\s+10-k\s*\|\s*\d+\s*$\n?")
+# 每页重复的续页标题（福特「Item 1. Business (Continued)」）：不去掉的话一节会被切成十几段，只取到其中一页
+_CONTINUED = re.compile(r"(?im)^[ \t]*item\s+\d{1,2}[a-c]?\b[^\n]{0,80}\(continued\)[ \t]*$\n?")
+# 第二部分的「Item 1. Financial Statements」（微芯在 10-K 里用了 10-Q 的编号），比业务一节长得多
+_STATEMENTS = re.compile(r"(?i)[\s.:—–-]*(?:consolidated\s+)?financial\s+statements")
 _INCORPORATED = re.compile(r"(?i)incorporated\s+(?:herein\s+)?by\s+reference")
 INCORPORATED_MAX = 400
 _BLOCK = {"p", "div", "tr", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6",
@@ -104,12 +108,16 @@ def latest_10k(sub: dict, cik: str, as_of: date) -> TenK | None:
                 accession=acc)
 
 
+def _plain(html: str) -> str:
+    return _CONTINUED.sub("", _FOOTER.sub("", html_text(html)))
+
+
 def _bodies(text: str, item: str) -> list[str]:
     """某个 Item 每一处命中的正文（到下一个 Item 标题为止，不含标题行）。"""
     heads = [(m.start(), m.end(), m.group(1).upper()) for m in _ANY_ITEM.finditer(text)]
     out = []
     for k, (s, e, n) in enumerate(heads):
-        if n != item:
+        if n != item or (n == "1" and _STATEMENTS.match(text, e)):
             continue
         stop = heads[k + 1][0] if k + 1 < len(heads) else len(text)
         line_end = text.find("\n", e)
@@ -133,7 +141,7 @@ def _competition(business: str) -> str | None:
 
 
 def extract_sections(html: str, code: str = "", max_chars: int = MAX_EXCERPT) -> SectionSet:
-    text = _FOOTER.sub("", html_text(html))
+    text = _plain(html)
     out = SectionSet(code=code, pages=0)
     full: dict[str, str] = {}
     for key, item in _ITEMS.items():
@@ -234,7 +242,20 @@ def business_opening(sub: dict, store, as_of: date, limit: int = 900) -> str:
     if k is None:
         return ""
     html, _ = edgar.get_text(k.url, {}, "sec_10k", store)
-    body = max(_bodies(_FOOTER.sub("", html_text(html)), "1"), key=len, default="")
-    lines = [x.strip() for x in body.split("\n")]
-    prose = " ".join(x for x in lines if len(x) > 60)       # 小标题、目录行不要
-    return prose[:limit]
+    text = _plain(html)
+    body = max(_bodies(text, "1"), key=len, default="")
+    if len(_prose(body)) < 200:                             # 正文没有 Item 标题（英特尔只在文末列对照表）：从概述取
+        body = next((text[m.end():m.end() + 6000] for m in _OVERVIEW.finditer(text)
+                     if len(text[m.end():].lstrip().split("\n", 1)[0]) > 60), "")
+    head = _OVERVIEW.search(body, 0, 12000)
+    if head and "forward-looking" in body[:head.start()].lower():      # 开头是前瞻性声明（AMD）：从概述起
+        body = body[head.end():]
+    return _prose(body)[:limit]
+
+
+_OVERVIEW = re.compile(r"(?im)^[ \t]*(?:(?:company|business)[ \t]+)?overview[ \t]*$")
+
+
+def _prose(body: str) -> str:
+    """小标题、目录行不要。"""
+    return " ".join(x for x in (y.strip() for y in body.split("\n")) if len(x) > 60)

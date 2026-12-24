@@ -96,3 +96,54 @@ def test_美股没有10K时如实说明():
     from ir_agent import full
     ss, err = full._load_sections(SimpleNamespace(code="AAPL", annual_url="", store=None))
     assert ss is None and "10-K" in err
+
+
+# ── 业务一节取对位置（2026-12-24 用真 10-K 查出：福特、微芯、AMD、英特尔） ──
+
+_P = "We design, build and sell trucks, cars and parts to customers in many countries of the world. "
+
+
+def _open(monkeypatch, html):
+    from types import SimpleNamespace
+
+    from ir_agent.sources import edgar
+    monkeypatch.setattr(tenk, "latest_10k", lambda *a: SimpleNamespace(url="u"))
+    monkeypatch.setattr(edgar, "get_text", lambda *a, **k: (html, "sid"))
+    return tenk.business_opening({"cik": "1"}, None, None)
+
+
+def _html(*paras):
+    return "".join(f"<p>{p}</p>" for p in paras)
+
+
+def test_每页重复的续页标题接成一节(monkeypatch):
+    html = _html("Item 1 Business", "1", "Item 1A Risk Factors", "9", "ITEM 1. Business.", _P, "Item 1. Business (Continued)",
+                 "European regulators look at emissions in great detail and publish many rules. " * 9,
+                 "ITEM 1A. Risk Factors.", "Risk one is long enough to be a real paragraph here. " * 3,
+                 "Item 1A. Risk Factors (Continued)", "Risk two " * 40, "ITEM 2. Properties.", "Plants.")
+    assert _open(monkeypatch, html).startswith("We design, build")
+    full = tenk.extract_sections(html).full
+    assert "We design" in full["business"] and "European" in full["business"]
+    assert "Risk one" in full["risks"] and "Risk two" in full["risks"]
+
+
+def test_第二部分的财务报表不是业务一节(monkeypatch):
+    html = _html("Item 1. Business", _P * 3, "Item 1A. Risk Factors", "Risk " * 40,
+                 "Item 1. Financial Statements", "Preferred stock, par value per share; authorized shares and so on and so on. " * 30,
+                 "Item 2. Properties", "Plants.")
+    assert _open(monkeypatch, html).startswith("We design, build")
+    assert "Preferred stock" not in tenk.extract_sections(html).full["business"]
+
+
+def test_业务一节开头是前瞻性声明时从概述起(monkeypatch):
+    html = _html("Item 1. Business", "Cautionary Statement Regarding Forward-Looking Statements",
+                 "The statements in this report include forward-looking statements within the meaning of the law. " * 2,
+                 "We may not update any of them after the date on which they are first made to the public.",
+                 "Overview", _P * 3, "Item 1A. Risk Factors", "Risk " * 40)
+    assert _open(monkeypatch, html).startswith("We design, build")
+
+
+def test_没有Item标题的年报从概述取(monkeypatch):
+    html = _html("Overview", "3", "Our Business", "6", "Overview", _P * 3, "Other pages follow.",
+                 "Item 1. Business: General development of business", "Pages 3-5", "Item 1A. Risk Factors", "Pages 37-51")
+    assert _open(monkeypatch, html).startswith("We design, build")
