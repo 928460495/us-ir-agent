@@ -402,7 +402,8 @@ def from_json(d: dict, code: str = "") -> tuple["AssumptionSet", list[str]]:
         raise AssumeFailed(f"days_adjust 应写 true 或 false，现在是「{d['days_adjust']}」")
     a.days_adjust = on
     if a.days_adjust:
-        edits.append("首年天数调整：默认不采用，核实后选择采用")
+        edits.append("首年天数调整：默认不采用，核实后选择采用" if (a.year1_views.get("days") or {}).get("show")
+                     else "首年天数调整：选了采用，但这次没有可调整的天数差，首年没有调整")
     a.gap_reasons = {k: str(v).strip() for k, v in (d.get("gap_reasons") or {}).items() if str(v or "").strip()}
     a.opex_peers = d.get("opex_peers") or {}
     return a, edits

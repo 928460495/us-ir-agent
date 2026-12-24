@@ -165,6 +165,9 @@ def test_天数_人选采用后首年与存档一起变():
     got = assume.apply_to(cal, b)
     assert got["judg"]["growth"][0] == pytest.approx(0.064) and got["interim"]["days"]["used"] is True
     assert got["judg"]["gm"][0] == pytest.approx(1 - 398.7 / 1064.0, abs=1e-6)
+    assert "选择采用" in edits[-1]
+    j["year1_views"] = {}                                      # 天数差不够大：没有东西可调，不能写成已采用
+    assert "没有调整" in assume.from_json(j)[1][-1]
     assert any("天数" in x for x in edits)
     from ir_agent import dcf                        # 与引擎自己的规则是同一结果
     eng = dcf._load_for("KO")[1].adopt_days(cal["interim"])
