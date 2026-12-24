@@ -364,19 +364,24 @@ def fetch_peer_quotes_cached(tickers: list[str], store, as_of: date) -> tuple[di
         notes += n2
         got, late = _asof_quotes(got, as_of)
         notes += late
-        if cached:                      # 名单里新增的几只：来源与存档不同就不混用
-            src = {q.source for q in cached.values()}
-            odd = [t for t, q in got.items() if q.source not in src]
-            if odd:
-                notes.append(f"ℹ 新增同业 {'、'.join(odd[:8])}{'…' if len(odd) > 8 else ''} 的报价与存档不同源，不混用，本轮不计")
-            got = {t: q for t, q in got.items() if t not in odd}
         cached.update(got)
     if missing and got and not any(n.startswith(PARTIAL) for n in notes):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps({t: {"price": str(q.price), "as_of": q.as_of.isoformat(), "source": q.source,
                                      "source_id": q.source_id} for t, q in cached.items()},
                                 ensure_ascii=False), encoding="utf-8")
-    return {t: cached[t] for t in want if t in cached}, notes
+    out = {t: cached[t] for t in want if t in cached}
+    # 存档是同一天各家公司共用的，来源可能不同：只留家数多的那个来源（一样多时留先存的），各步结果相同
+    by_src: dict[str, list[str]] = {}
+    for t in cached:
+        if t in out:
+            by_src.setdefault(cached[t].source, []).append(t)
+    if len(by_src) > 1:
+        keep = max(by_src, key=lambda s: len(by_src[s]))
+        odd = [t for t in out if out[t].source != keep]
+        notes.append(f"ℹ {len(odd)} 只同业的报价来源与其余不同，不混用，本轮不计：{'、'.join(odd[:8])}{'…' if len(odd) > 8 else ''}")
+        out = {t: q for t, q in out.items() if t not in odd}
+    return out, notes
 
 
 def _company_cache_path(store, ticker: str, as_of: date):

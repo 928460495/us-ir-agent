@@ -176,3 +176,17 @@ def test_估值说明不再写死Tiingo():
     from pathlib import Path
     for f in ("relval_sheet.py", "relval_data_us.py"):
         assert "Tiingo IEX" not in Path("ir_agent", f).read_text(encoding="utf-8")
+
+
+def test_同一天先跑过别的公司_不同源的存档不让这家的同业全部落选(monkeypatch, store):  # noqa: F811
+    # 2026-12-23 实测：可口可乐先跑、存的是 Tiingo；PLTR 后跑、整批改用腾讯，274 家同业全被「不混用」扔掉
+    _iex(monkeypatch)
+    Q.fetch_peer_quotes_cached(["KO1", "KO2", "BOTH"], store, AS_OF)
+    _iex(monkeypatch, bad=lambda ts: True)
+    _tx(monkeypatch)
+    want = ["BOTH", "AAA", "BBB", "CCC"]
+    got, notes = Q.fetch_peer_quotes_cached(want, store, AS_OF)
+    assert set(got) == {"AAA", "BBB", "CCC"} and any("BOTH" in n and "不混用" in n for n in notes)
+    again, _ = Q.fetch_peer_quotes_cached(want, store, AS_OF)          # 后面各步同一份
+    assert {t: (q.price, q.source) for t, q in again.items()} == {t: (q.price, q.source) for t, q in got.items()}
+    assert set(Q.fetch_peer_quotes_cached(["KO1", "KO2"], store, AS_OF)[0]) == {"KO1", "KO2"}
