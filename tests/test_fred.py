@@ -59,7 +59,7 @@ def fake_fred(monkeypatch):
 
     def get(url, params=None, timeout=None):
         seen.append(dict(params))
-        rows = _fred_clip(_vintage(params["series_id"]), params["realtime_start"], params["realtime_end"])
+        rows = _fred_clip(_vintage(params["series_id"]), params.get("realtime_start", ""), params.get("realtime_end", "9999-12-31"))
         return R({"observations": rows})
     monkeypatch.setattr(fred.requests, "get", get)
     return seen

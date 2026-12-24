@@ -395,7 +395,11 @@ def fetch_series_asof(series_id: str, as_of: date, store) -> list[Fact]:
 
 
 def history(series_id: str, start: date, end: date, store) -> list[tuple[date, Decimal]]:
-    """不修订的行情类序列（如标普 500 SP500）的普通历史：不带版本参数，截到 end。
+    return _history(series_id, start, end, store)[0]
+
+
+def _history(series_id: str, start: date, end: date, store) -> tuple[list[tuple[date, Decimal]], str]:
+    """不修订的行情类序列（如标普 500 SP500）的普通历史：不带版本参数，截到 end。返回 (各日取值, 快照编号)。
 
     这类序列取「当时版本」没有意义（指数不会被修订），日度又会撞上 FRED 单次两千个版本的上限。"""
     public = {"series_id": series_id, "file_type": "json",
@@ -407,10 +411,10 @@ def history(series_id: str, start: date, end: date, store) -> list[tuple[date, D
     if r.status_code != 200:
         raise MacroUnavailable(f"FRED {series_id} HTTP {r.status_code}")
     body = r.json()
-    store.save(source=f"fred_{series_id.lower()}_history", payload=body, url=URL,
-               fetched_at=datetime.now(), params=public)
+    snap = store.save(source=f"fred_{series_id.lower()}_history", payload=body, url=URL,
+                      fetched_at=datetime.now(), params=public)
     return [(date.fromisoformat(o["date"]), Decimal(o["value"])) for o in body.get("observations") or []
-            if o.get("value") not in (None, "", ".")]
+            if o.get("value") not in (None, "", ".")], snap
 
 
 def fetch_industry_stats(ff49: int, as_of: date, store) -> tuple[list[Fact], list[str]]:
@@ -450,6 +454,15 @@ def nominal_gdp_cagr(facts: list[Fact]) -> list[Fact]:
     return out
 
 
+def fetch_policy_rate(as_of: date, store) -> list[Fact]:
+    """联邦基金利率目标区间上限（DFEDTARU）。事后不修订，用普通历史；每天一条且多数不变，
+    只留起点、每次变动与最新一天（近三年）。"""
+    pts, sid = _history("DFEDTARU", as_of - timedelta(days=366 * 3), as_of, store)
+    keep = [x for i, x in enumerate(pts) if i in (0, len(pts) - 1) or x[1] != pts[i - 1][1]]
+    return [Fact(key="rate.fed_upper", value=v / 100, unit="ratio", period=d.isoformat(), as_of=d,
+                 source_id=sid, method=Method.REPORTED) for d, v in keep]
+
+
 def fetch_us_macro(as_of: date, store) -> tuple[list[Fact], list[str]]:
     """登记表全部序列。单个序列失败只记说明 —— 宏观是背景，不是主线。缺 key 整体不可用。"""
     _key()
@@ -459,6 +472,10 @@ def fetch_us_macro(as_of: date, store) -> tuple[list[Fact], list[str]]:
             facts += fetch_series_asof(sid, as_of, store)
         except MacroUnavailable as e:
             notes.append(str(e))
+    try:
+        facts += fetch_policy_rate(as_of, store)
+    except MacroUnavailable as e:
+        notes.append(str(e))
     return facts + nominal_gdp_cagr(facts), notes
 
 
