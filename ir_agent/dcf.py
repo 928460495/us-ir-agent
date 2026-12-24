@@ -218,6 +218,8 @@ class DcfResult:
     # 加回 SBC 口径的每股价值（美股，验算通过才算）。**只用于与卖方「调整后」口径对账**，主结论用
     # GAAP 口径的 value_per_share（spec 2026-11-16 C；PLTR SBC 约占营收 15%，卖方普遍加回）。
     value_per_share_sbc_addback: Decimal | None = None
+    # 第 10 年算出来的回报率低于长期资本成本、却假设以后有超额回报时的一句提示（`moat_evidence`，只提示）
+    moat_hint: str = ""
     # 终值 WACC（终值 Beta 向 1，2026-11-16）。终值 ROIC 要与它比，不是与明确期 WACC 比 —— PLTR 研报曾写「终值
     # ROIC 10.40% 低于 WACC 10.92%，不创造超额价值」，实际终值 WACC 8.40%，ROIC 高出 2%（2026-11-17）。
     wacc_term: Decimal | None = None
@@ -1110,6 +1112,7 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
 
     from ir_agent import rate_inputs as RI
     r_alerts, r_infos = rate_alerts(cal, ledger, as_of, us)
+    from ir_agent import moat_evidence as ME
     ev0 = Decimal(str(dv["ev0"] if "ev0" in dv else dv["ev"]))         # us-dcf 叫 ev
     res = DcfResult(
         code=code, workbook=str(wb),
@@ -1127,6 +1130,7 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
         beta=Decimal(str(next(v for k, v in inp["dcf"].items() if k.startswith("Beta（5年")))),
         mc=mc,
         scenario_ps=scenario_ps, stress_ps=stress_ps, spread=(sp_block if ps3 else {}),
+        moat_hint=ME.terminal_hint(dv) if getattr(assumptions, "moat", None) else "",
         value_per_share_sbc_addback=(_sbc_addback_ps(str(wb), V) if (us and not fails) else None),
         wacc_term=(Decimal(str(dv["wacc_term"])) if dv.get("wacc_term") is not None else None),
         nonop_fin_net=(Decimal(str(round((cal.get("fin_bridge") or {}).get("net", 0) * 1e8, 2)))
