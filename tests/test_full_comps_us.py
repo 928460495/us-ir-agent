@@ -203,6 +203,7 @@ def test_按主营业务归类_先用同SIC占名额_上下游不进(r, tmp_path
     def ask(p):
         asked.append(p)
         return "\n".join(f"归类: P{i} | {'上下游' if i == 3 else '同业务'} | 「smartphones」 | 手机" for i in range(1, 9) if i != 4)
+    r.peer_file = tmp_path / "out" / "可比归类.json"
     r.ask_peers = ask
     human, prompt, err = full._load_comps("AAPL", r, AS_OF, None)
     assert "P3" not in r.comps_codes and "P4" not in r.comps_codes and len(r.comps_codes) == 6 and not err
