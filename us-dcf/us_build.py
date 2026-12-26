@@ -327,7 +327,7 @@ def build(cal: dict, path: str) -> dict:
     ws.column_dimensions["A"].width = 46
     for i in range(2, 7):
         ws.column_dimensions[CL(i)].width = 14
-    ws.column_dimensions["F"].width = 92
+    ws.column_dimensions["F"].width = 58
     ws.cell(1, 1, f"{M['name']} ({M['ticker']}) — DCF 假设页（百万美元，US GAAP）").font = F_TTL
     ws.cell(2, 1, f"SIC {M['sic']} {M['sic_desc']}　｜　财年末 {M['fye']}　｜　"
                   f"现价 ${M['price']:.2f}　｜　评估日 {M['asof']}").font = Font(size=9, italic=True, color=GREY)
@@ -378,7 +378,7 @@ def build(cal: dict, path: str) -> dict:
     # ir_agent 建模前要求判断项里有这一项（full._require_opex）
     DFLT = {"研发费用率": GEN["rd"], "销售及管理费用率": GEN["sga"], "其他经营费用率": -GEN["other_op"],
             "资本开支率": JU["capex"][0], "有效税率": GEN["tax"]}
-    r = sec(r, "二、稳态与终值（过渡期收敛的目标；Damodaran：成熟后利润率向同业成熟水平收敛、Beta 向 1）")
+    r = sec(r, "稳态与终值（过渡期收敛的目标；Damodaran：成熟后利润率向同业成熟水平收敛、Beta 向 1）")
     for i, t in enumerate(["稳态项", "Bull", "Base", "Bear", "生效值"]):
         cc = ws.cell(r, i + 1, t); cc.font = F_COL; cc.fill = P_B
         cc.alignment = Alignment(horizontal="center")
@@ -405,7 +405,7 @@ def build(cal: dict, path: str) -> dict:
         STR[lbl] = r; r += 1
     r += 1
 
-    r = sec(r, "三、判断项 —— 第 1–5 年三档；过渡期为公式（灰色），改上方稳态值即可")
+    r = sec(r, "二、判断项 —— 第 1–5 年三档；过渡期为公式（灰色），改上方稳态值即可")
     for i, t in enumerate(["假设项", "Bull", "Base", "Bear", "生效值"]):
         cc = ws.cell(r, i + 1, t); cc.font = F_COL; cc.fill = P_B
         cc.alignment = Alignment(horizontal="center")
@@ -875,6 +875,14 @@ def build(cal: dict, path: str) -> dict:
         cells["s:稳态毛利率"] = (ws.title, [STR["稳态毛利率"]])
         cells["s:终值ROIC溢价"] = (ws.title, [STR["终值 ROIC 收敛溢价（三档）"]])
         spread_sheet.attach(wb, SP, {x["key"]: cells[x["key"]] for x in SP["items"]}, ws.title)
+    import layout_sheet
+    where = {"营收增速": [G_ROW + i for i in range(NJ)], "毛利率": [M_ROW + i for i in range(NJ)],
+             **{item: [OPEX_ROW[lbl] + i for i in range(NJ)] for item, lbl in OPEX_LABEL.items()},
+             **{f"稳态{item}": [STR[f"稳态 {lbl}"]] for item, lbl in OPEX_LABEL.items() if f"稳态 {lbl}" in STR},
+             "稳态毛利率": [STR["稳态毛利率"]], "终值ROIC溢价": [STR["终值 ROIC 收敛溢价（三档）"]]}
+    layout_sheet.annotate(ws, [q for q in range(1, ws.max_row + 1) if ws.cell(q, 1).value in ("稳态项", "假设项")], where, JU.get("notes"))
+    layout_sheet.same_tiers(ws, [(q[0], q[-1]) for q in where.values()])
+    layout_sheet.fold_default(ws)
     return _statements(wb, cal, path)
 
 
