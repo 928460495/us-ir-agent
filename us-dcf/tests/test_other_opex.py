@@ -63,7 +63,7 @@ def test_缺经营利润时只给空明细():
 
 def test_展开路径带其他经营费用():
     full = V.expand_paths(dict(nj=2, ny=4, growth=[.1, .1], gm=[.5, .5], rd=[0, 0], sga=[.3, .3], capex=[.1, .1],
-                               sbc=[0, 0], oth=[.03, .01], g=.02, steady=dict(gm=.5, rd=0, sga=.3, oth=.005)))
+                               sbc=[0, 0], oth=[.03, .01], tax=[.2, .2], g=.02, steady=dict(gm=.5, rd=0, sga=.3, oth=.005)))
     assert full["oth"] == pytest.approx([.03, .01, .0075, .005])
 
 

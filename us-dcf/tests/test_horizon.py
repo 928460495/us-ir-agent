@@ -69,7 +69,7 @@ def test_写入费用率判断项三档(built):
 
 def test_过渡期线性收敛到稳态_两个方向():
     up = V.expand_paths(dict(nj=5, ny=10, growth=[.3, .25, .2, .15, .1], gm=[.40] * 5,
-                             rd=[.10] * 5, sga=[.20] * 5, capex=[.05] * 5, sbc=[.01] * 5, oth=[.02] * 5,
+                             rd=[.10] * 5, sga=[.20] * 5, capex=[.05] * 5, sbc=[.01] * 5, oth=[.02] * 5, tax=[.18] * 5,
                              steady=dict(gm=.45, rd=.06, sga=.30, oth=.01), g=.03))
     assert [round(x, 4) for x in up["gm"][4:]] == [.40, .41, .42, .43, .44, .45]
     assert [round(x, 4) for x in up["rd"][5:]] == [.092, .084, .076, .068, .06]       # 下降
@@ -88,7 +88,7 @@ def test_终值用终值Beta与ROIC模式2(built):
     D = inp["dcf"]
     assert D["终值 Beta（向 1 收敛）"] == 1.0 and D["终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）"] == 2
     _rows_, dv = V.recompute(inp)
-    t = inp["gen"]["有效所得税率"]
+    t = D["终值所得税率 t_term"]                      # 终值的债务税盾用终值税率（2026-12-26）
     w_term = ((1 - D["债务权重 D/(D+E)"]) * (D["无风险利率 Rf（10Y UST）"] + 1.0 * D["股权风险溢价 ERP"])
               + D["债务权重 D/(D+E)"] * (D["无风险利率 Rf（10Y UST）"] + D["信用利差"]) * (1 - t))
     assert abs(dv["wacc_term"] - w_term) < 1e-12
