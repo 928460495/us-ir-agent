@@ -1154,32 +1154,6 @@ def _ytd_fact(g: dict, tags: list[str], last: str) -> float | None:
     return None
 
 
-def paid_since(g: dict, last: str) -> tuple[float, str]:
-    """年末到最近一期季报实际付出的分红与回购，减增发收款（百万美元，正数 = 流出）与说明。
-
-    净负债从年末推算到评估日用。股数取最新、已含新股，所以增发收到的钱也要算进来。"""
-    got = {}
-    for k in ("分红", "回购", "增发收款"):
-        start, best = dt.date.fromisoformat(last) + dt.timedelta(days=1), None
-        for t in TAGS_CF[k]:
-            for x in g.get(t, {}).get("units", {}).get("USD", []):
-                if x.get("start") and x.get("form", "").startswith("10-Q") and x["end"] > last \
-                        and abs((dt.date.fromisoformat(x["start"]) - start).days) <= _QTOL:
-                    key = (x["end"], x.get("filed", ""), -TAGS_CF[k].index(t))
-                    if best is None or key > best[0]:
-                        best = (key, abs(x["val"]) / MN)
-        if best:
-            got[k] = (best[0][0], best[1])
-    if not got:
-        return 0.0, "年报之后的季报里没有取到分红与回购，按 0"
-    note = "；".join(f"{k} {v:,.0f}（年初至 {e}）" for k, (e, v) in got.items())
-    note += "".join(f"；{k}没有取到，按 0" for k in ("分红", "回购") if k not in got)
-    if len({e for e, _ in got.values()}) > 1:
-        note += "；⚠ 各项截止期不同，较早的一项可能少计，请核对标签"
-    total = sum(-v if k == "增发收款" else v for k, (_, v) in got.items())
-    return round(total, 1), note + "。季报之后的未计"
-
-
 def other_op_detail(g: dict, ends: list[str]) -> dict:
     """其他经营费用（毛利 − 研发 − 销售管理 − 经营利润，正数 = 费用）的逐季明细，百万美元。
 
