@@ -9,7 +9,7 @@
 自洽地错，是最难发现的错。
 """
 from __future__ import annotations
-import math, os, re as _re
+import hashlib, math, os, re as _re
 from decimal import Decimal
 import numpy as np
 import re
@@ -541,13 +541,34 @@ def recompute(inp: dict):
                       ps=eqv / sh0, sh=sh0, tw=pvtv / ev0)
 
 
-def verify(path: str, quiet: bool = False):
+_ENGINE: dict = {}                         # 最近一本工作簿的公式引擎：{key, model, base}
+
+
+def _solve(path: str, like: str | None = None, over: dict | None = None):
+    """公式引擎算出的整本工作簿。
+
+    编译公式占一半以上的时间，而切换情景只改一两个输入格：`like` 给出原工作簿时用它编译好的引擎，只把 `over`
+    （{(表名, 单元格): 值}）换掉再算。按文件内容认，工作簿改过一个字就重新编译。"""
+    src = like or path
+    with open(src, "rb") as f:
+        key = (os.path.basename(src), hashlib.sha256(f.read()).hexdigest())
+    if _ENGINE.get("key") != key:
+        import formulas
+        _ENGINE.clear()
+        _ENGINE.update(key=key, model=formulas.ExcelModel().loads(src).finish(), base=None)
+    if over:
+        return _ENGINE["model"].calculate(inputs={f"'[{key[0]}]{sh.upper()}'!{cell}": v for (sh, cell), v in over.items()})
+    if _ENGINE["base"] is None:
+        _ENGINE["base"] = _ENGINE["model"].calculate()
+    return _ENGINE["base"]
+
+
+def verify(path: str, quiet: bool = False, *, like: str | None = None, over: dict | None = None):
     if "%" in os.path.basename(path):
         raise ValueError(
             f"文件名含 % 字符：{os.path.basename(path)}\n"
             "formulas 引擎会把文件名塞进 %-格式模板，% 后面跟中文会抛出\n"
             "「unsupported format character」这种毫无线索的错误。请改名后重试。")
-    import formulas
     inp = read_inputs(path); rows, dv = recompute(inp)
     nh, ny = inp["nh"], inp["ny"]
     CC = [CL(2 + nh + i) for i in range(ny)]
@@ -563,8 +584,8 @@ def verify(path: str, quiet: bool = False):
         fails.append(("营业成本外推方式",
                       f"「营业成本外推方式」格为 {_it['cogs_mode']}，按季度数据重算应为 {_it['cogs_mode_calc']}",
                       _it["cogs_mode"], _it["cogs_mode_calc"]))
-    sol = formulas.ExcelModel().loads(path).finish().calculate()
     bn = os.path.basename(path)
+    sol = _solve(path, like, over)
 
     def G(sh, cell):
         v = sol.get(f"'[{bn}]{sh.upper()}'!{cell}")
@@ -736,10 +757,12 @@ def verify_all_scenarios(path: str, quiet: bool = False, values: dict | None = N
             try:
                 shutil.copy(path, tmp)
                 w = load_workbook(tmp); w["1_Assumptions"].cell(sr, 2).value = sc
+                over = {("1_Assumptions", f"B{sr}"): sc}
                 if sp:
-                    w[spread_sheet.SHEET].cell(*sp["sw_cell"]).value = sw
+                    c = w[spread_sheet.SHEET].cell(*sp["sw_cell"]); c.value = sw
+                    over[(spread_sheet.SHEET, c.coordinate)] = sw
                 w.save(tmp)
-                f, dv = verify(tmp, quiet=True)
+                f, dv = verify(tmp, quiet=True, like=path, over=over)
             finally:
                 shutil.rmtree(tdir, ignore_errors=True)
         if values is not None and dv and dv.get("ps") is not None:

@@ -78,3 +78,22 @@ def test_历史余额不截两位小数_期初现金与假设页一致(tmp_path)
     assert hist[-1] == a.cell(row, 2).value
     fails, _ = V.verify(path, quiet=True)
     assert fails == []
+
+
+def test_切换情景只换输入格_结果与整本重新编译一样(tmp_path):
+    """切换情景时复用编译好的公式引擎（`us_verify._solve`）：每一格都要与重新编译那本改过的工作簿相同。"""
+    import shutil
+
+    from openpyxl import Workbook, load_workbook
+    p, q = tmp_path / "a.xlsx", tmp_path / "x" / "a.xlsx"
+    wb = Workbook(); w = wb.active; w.title = "1_Assumptions"
+    for i, row in enumerate([("选择情景", 2), ("v", "=CHOOSE(B1,10,20,30)")], 1):
+        w.cell(i, 1, row[0]); w.cell(i, 2, row[1])
+    s = wb.create_sheet("5_DCF"); s["B1"] = "='1_Assumptions'!B2*2+'1_Assumptions'!B1"
+    wb.save(p); q.parent.mkdir(); shutil.copy(p, q)
+    w2 = load_workbook(q); w2["1_Assumptions"]["B1"] = 3; w2.save(q)
+    get = lambda sol, sh, c: float(sol[f"'[a.xlsx]{sh}'!{c}"].value[0, 0])
+    fast = V._solve(str(q), str(p), {("1_Assumptions", "B1"): 3})
+    assert get(fast, "5_DCF", "B1") == 63 and get(fast, "1_ASSUMPTIONS", "B2") == 30
+    assert get(V._solve(str(p)), "5_DCF", "B1") == 42                     # 原工作簿不受影响
+    assert get(V._solve(str(q)), "5_DCF", "B1") == 63                     # 内容不同就重新编译
