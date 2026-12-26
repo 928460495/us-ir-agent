@@ -261,14 +261,34 @@ def _erp_note(cal: dict) -> str:
 JUDGED_YEARS = 5
 # ir-agent 判断项（opex_judg）的中文科目名 → 工作簿行标签
 OPEX_LABEL = {"研发费用率": "研发费用 / 营收", "销售及管理费用率": "销售及管理费用 / 营收",
-              "其他经营费用率": "其他经营费用 / 营收"}
-OTH_COST, OTH_REV = "已公布季度其他经营费用合计", "已公布季度营业收入合计（与上行同季）"
+              "其他经营费用率": "其他经营费用 / 营收", "资本开支率": "资本开支 / 营收", "有效税率": "有效税率"}
+VERSION = 2                       # 算法版本：1 = 2026-12-26 以前（没有这一行的工作簿），验算按旧规则复算
+WACC_OFFS = (-0.02, -0.01, 0.0, 0.01, 0.02)         # 敏感性表与引擎的 WACC 档
+OTH_REV = "已公布季度营业收入合计（与下列各行同季）"
+# 首年 = 已公布季度实际 + 判断的比率 × 其余季度营收：判断项行 → 实际数所在的行
+FIRST_YEAR = {"研发费用 / 营收": "已公布季度研发费用合计", "销售及管理费用 / 营收": "已公布季度销售及管理费用合计",
+              "其他经营费用 / 营收": "已公布季度其他经营费用合计", "资本开支 / 营收": "已公布季度资本开支合计"}
+WC_YEARS = 5                      # 营运资金从基期实际值走到目标值的年数
+# 营运资金：目标值行 → (基期实际值行, 期初科目, 分母, 倍数)
+WC_BASE = {"应收周转天数 DSO": ("基期 应收周转天数", "应收账款", "基期营业收入", 365),
+           "存货周转天数 DIO": ("基期 存货周转天数", "存货", "基期营业成本", 365),
+           "应付周转天数 DPO": ("基期 应付周转天数", "应付账款", "基期营业成本", 365),
+           "其他流动资产 / 营收": ("基期 其他流动资产占营收", "其他流动资产", "基期营业收入", 1),
+           "其他流动负债 / 营收": ("基期 其他流动负债占营收", "其他流动负债", "基期营业收入", 1)}
 DAYS_SW = "天数调整（1=采用 0=不采用）"
 DAYS_ROWS = ("去年已公布同季天数合计", "本年已公布季度天数合计", "去年其余季度天数合计", "本年其余季度天数合计")
 
 
 def _more(n: int) -> str:
     return "天数相同" if not n else f"{'多' if n > 0 else '少'} {abs(n)} 天"
+
+
+def _bridge(cal: dict) -> dict:
+    """权益桥余额；校准结果里没有（旧的存档）时按年报余额、季报日 = 年末。"""
+    O = cal["open"]
+    return cal["dcf"].get("bridge") or dict(
+        end=cal["periods"]["annual"][-1], years=0.0, cash=O["cash"] + O["sti"], debt=O["std"] + O["cur"] + O["ltd"],
+        mi=O["mi"], mezz=O.get("mezz", 0.0) or 0.0, note="用年报余额")
 
 
 def build(cal: dict, path: str) -> dict:
@@ -342,6 +362,10 @@ def build(cal: dict, path: str) -> dict:
     c = ws.cell(r, 2, NJ); c.font = F_FX; c.number_format = "0"
     ws.cell(r, 6, f"第 1–{NJ} 年为判断项；第 {NJ + 1}–{NY} 年按规则向下方稳态值线性收敛、增速回落到永续增长率"
             if NY > NJ else "预测期全部为判断项（无过渡期）").font = Font(size=9, color=GREY)
+    r += 1
+    ws.cell(r, 1, "算法版本").font = Font(size=10)
+    c = ws.cell(r, 2, VERSION); c.font = F_FX; c.number_format = "0"
+    ws.cell(r, 6, "请勿修改：验算按它选择复算规则").font = Font(size=9, color=GREY)
     r += 2
 
     # ---------- 稳态与终值 ----------
@@ -350,7 +374,8 @@ def build(cal: dict, path: str) -> dict:
     ST = JU.get("steady") or {}
     # 其他经营费用（费用为正）。没有判断项时退到校准值 —— 只有直接运行本目录的命令行会走到；
     # ir_agent 建模前要求判断项里有这一项（full._require_opex）
-    DFLT = {"研发费用率": GEN["rd"], "销售及管理费用率": GEN["sga"], "其他经营费用率": -GEN["other_op"]}
+    DFLT = {"研发费用率": GEN["rd"], "销售及管理费用率": GEN["sga"], "其他经营费用率": -GEN["other_op"],
+            "资本开支率": JU["capex"][0], "有效税率": GEN["tax"]}
     r = sec(r, "二、稳态与终值（过渡期收敛的目标；Damodaran：成熟后利润率向同业成熟水平收敛、Beta 向 1）")
     for i, t in enumerate(["稳态项", "Bull", "Base", "Bear", "生效值"]):
         cc = ws.cell(r, i + 1, t); cc.font = F_COL; cc.fill = P_B
@@ -363,13 +388,16 @@ def build(cal: dict, path: str) -> dict:
             ("稳态 销售及管理费用 / 营收", "稳态销售及管理费用率", GEN["sga"], "成熟后的销售及管理费用率"),
             ("稳态 其他经营费用 / 营收", "稳态其他经营费用率", DFLT["其他经营费用率"],
              "成熟后每年仍会发生的重组、减值、和解等；一次性的不计入"),
+            ("稳态 资本开支 / 营收", "稳态资本开支率", "§CX§",
+             "成熟后每年要花的资本开支。默认 = 固定资产净额/营收 ×（折旧率 + g）÷（1 + g），即固定资产随营收同步增长"),
             ("终值 ROIC 收敛溢价（三档）", "终值ROIC溢价", 0.03,
              "成熟后 ROIC 超出 WACC 的部分 —— 护城河越宽越高；过高等于把超额回报永续化")):
         v = ST.get(key)
         v3 = [v[k] for k in ("bull", "base", "bear")] if v else [dflt] * 3
         ws.cell(r, 1, lbl).font = Font(size=10); ws.cell(r, 1).border = BX
         for j in range(3):
-            cc = ws.cell(r, 2 + j, round(float(v3[j]), 6)); cc.font = F_IN; cc.number_format = PCT; cc.fill = P_Y
+            cc = ws.cell(r, 2 + j, v3[j] if isinstance(v3[j], str) else round(float(v3[j]), 6))
+            cc.font = F_IN; cc.number_format = PCT; cc.fill = P_Y
         cc = ws.cell(r, 5, f"=CHOOSE($B${SCEN},B{r},C{r},D{r})"); cc.font = F_FX; cc.number_format = PCT
         ws.cell(r, 6, note + ("" if v else "（未给判断项：用校准值）")).font = Font(size=9, color=GREY)
         STR[lbl] = r; r += 1
@@ -426,17 +454,20 @@ def build(cal: dict, path: str) -> dict:
     OH = JU.get("opex_hist") or {}
     OPEX_ROW = {}
     for item, lbl in OPEX_LABEL.items():
+        if item == "有效税率":
+            OPEX_ROW[lbl] = r
+            r = band(r, [f"{y} {lbl}" for y in YE], [round(DFLT[item], 6)], PCT,
+                     GEN.get("tax_note") or "近3年 所得税 ÷ 税前利润", OPS.get(item), target=lambda L: "§TT§")
+            r += 1
+            continue
         OPEX_ROW[lbl] = r
         hist = OH.get(item) or []
         r = band(r, [f"{y} {lbl}" for y in YE], [round(DFLT[item], 6)], PCT2 if item == "其他经营费用率" else PCT,
                  (f"历史 {'／'.join(f'{x:.1%}' for x in hist if x is not None)}｜" if hist else "")
-                 + "第③步判断项（未给时用近3年均值）", OPS.get(item),
+                 + "判断项（未给时用近3年均值）", OPS.get(item),
                  target=lambda L, lbl=lbl: f"{L}${STR['稳态 ' + lbl]}")
         r += 1
-    CX_ROW = r
-    r = band(r, [f"{y} 资本开支 / 营收" for y in YE], JU["capex"], PCT,
-             f"近3年均值 {JU['capex'][0]:.1%}")
-    r += 1
+    CX_ROW = OPEX_ROW["资本开支 / 营收"]
     SB_ROW = r
     r = band(r, [f"{y} SBC / 营收" for y in YE], JU["sbc_path"], PCT2,
              f"近3年均值 {GEN['sbc']:.2%}｜美股特有的大额非现金费用")
@@ -533,8 +564,10 @@ def build(cal: dict, path: str) -> dict:
             IT_ROWS[f"fy_{tag}"] = r; r += 1
         OD = JU.get("other_op_detail") or {}
         if OD.get("n"):
-            IT_ROWS[OTH_COST] = qrow(OTH_COST, OD["cost"], f"本年前 {OD['n']} 季实际：毛利 − 研发 − 销售管理 − 经营利润")
-            IT_ROWS[OTH_REV] = qrow(OTH_REV, OD["rev"], "首年其他经营费用 = 已公布实际 + 判断的费用率 × 其余季度营收")
+            IT_ROWS[OTH_REV] = qrow(OTH_REV, OD["rev"], f"本年前 {OD['n']} 季实际。首年各项 = 已公布实际 + 判断的比率 × 其余季度营收")
+            for lbl, key in zip(FIRST_YEAR, ("rd", "sga", "cost", "capex")):
+                if OD.get(key) is not None:
+                    IT_ROWS[lbl] = qrow(FIRST_YEAR[lbl], OD[key], "毛利 − 研发 − 销售管理 − 经营利润" if key == "cost" else "取自季报")
         if IT.get("pr_note"):
             ws.cell(r, 1, f"注：{IT['pr_note']}").font = Font(size=9, color=GREY); r += 1
         if IT.get("implied_fy"):
@@ -551,16 +584,17 @@ def build(cal: dict, path: str) -> dict:
 
     r = sec(r, "四、自动校准假设（从历史推导；可覆盖）")
     GEN_SPEC = [
-        ("有效所得税率", GEN["tax"], PCT, "近3年 所得税/税前利润，夹于 5%–35%"),
+        ("有效所得税率", GEN["tax"], PCT, "用于明确期 WACC 的债务税盾；逐年税率见上方「有效税率」各行"),
         ("少数股东损益占比", GEN["mi_share"], PCT, "最近年报实际"),
-        ("其他流动资产 / 营收", GEN["ocap"], PCT, "近3年均值"),
-        ("其他流动负债 / 营收", GEN["oclp"], PCT, "近3年均值"),
-        ("应收周转天数 DSO", GEN["dso"], D1, "应收 / 营收 × 365"),
-        ("存货周转天数 DIO", GEN["dio"], D1, "存货 / 营业成本 × 365"),
-        ("应付周转天数 DPO", GEN["dpo"], D1, "应付 / 营业成本 × 365"),
+        ("其他流动资产 / 营收", GEN["ocap"], PCT, "第 5 年起的水平：近3年均值，四年同向变化时取最新值"),
+        ("其他流动负债 / 营收", GEN["oclp"], PCT, "同上"),
+        ("应收周转天数 DSO", GEN["dso"], D1, "第 5 年起的水平，从下方基期实际值线性走过来。应收 / 营收 × 365；没有该科目为 0"),
+        ("存货周转天数 DIO", GEN["dio"], D1, "同上。存货 / 营业成本 × 365"),
+        ("应付周转天数 DPO", GEN["dpo"], D1, "同上。应付 / 营业成本 × 365"),
         ("折旧率（占期初固定资产净额）", GEN["deprate"], PCT,
          "分子用纯 PP&E 折旧（XBRL Depreciation），不含无形摊销 —— 与分母口径一致"),
-        ("无形摊销 / 营收", GEN["amort"], PCT2, "无形资产与融资租赁摊销，单独按营收比例建模"),
+        ("固定资产净额 / 营收", GEN.get("ppe_rev", O["ppe"] / cal["rev"][ENDS[-1]]), PCT, "近3年均值；只用来算稳态资本开支"),
+        ("无形摊销 / 营收", GEN["amort"], PCT2, "每年最多摊到有限年限的无形资产摊完为止；商誉不摊"),
         ("有息负债利率", GEN["irate"], PCT, "利息费用 ÷ 期初有息负债；缺披露时退回合成评级 kd"),
         ("现金收益率", GEN["cash_yield"], PCT, "现金与短期投资的收益率"),
         ("派息率（占归母净利）", GEN["payout"], PCT, "近3年实际"),
@@ -573,6 +607,7 @@ def build(cal: dict, path: str) -> dict:
     GR = {s[0]: GEN_ROW + i for i, s in enumerate(GEN_SPEC)}
     r += 1
 
+    SC_ = M.get("share_count") or dict(cover=M["shares"], unvested=0.0, dilution=0.0, note="")
     r = sec(r, f"五、{HL[-1]} 期初余额（模型起点，来自 SEC EDGAR 实际申报）")
     OP = [("现金及等价物", O["cash"]), ("短期投资", O["sti"]), ("应收账款", O["ar"]),
           ("存货", O["inv"]), ("其他流动资产", O["oca"]), ("固定资产净额", O["ppe"]),
@@ -582,7 +617,10 @@ def build(cal: dict, path: str) -> dict:
           ("短期借款", O["std"]), ("长期债务", O["ltd"]), ("其他非流动负债", O["oncl"]),
           ("少数股东权益", O["mi"]), ("夹层权益", O.get("mezz", 0.0)), ("归母权益", O["eq"]),
           ("期初研发资本（Damodaran）", O.get("rd_asset", 0.0)),
-          ("基期营业收入", cal["rev"][ENDS[-1]]),
+          ("有限年限无形资产（可摊销部分）", O["intan"]),
+          ("基期营业收入", cal["rev"][ENDS[-1]]), ("基期营业成本", cal["cogs"][ENDS[-1]]),
+          ("封面在外股数（百万股）", SC_["cover"]), ("减：未兑现的限制性奖励股", SC_["unvested"]),
+          ("加：期权等摊薄（库存股法）", SC_["dilution"]),
           ("摊薄股数（百万股）", M["shares"]), ("现价（美元）", M["price"])]
     OPEN_ROW = r
     for lbl, v in OP:
@@ -591,6 +629,26 @@ def build(cal: dict, path: str) -> dict:
         cc.number_format = USD if "现价" in lbl else NUM
         r += 1
     OR_ = {s[0]: OPEN_ROW + i for i, s in enumerate(OP)}
+    if abs(SC_["cover"] - SC_["unvested"] + SC_["dilution"] - M["shares"]) < 0.01:
+        n0 = OR_["封面在外股数（百万股）"]
+        cc = ws.cell(OR_["摊薄股数（百万股）"], 2, f"=B{n0}-B{n0 + 1}+B{n0 + 2}"); cc.font = F_FX
+    if SC_.get("note"):
+        ws.cell(OR_["减：未兑现的限制性奖励股"], 6, SC_["note"]).font = Font(size=9, color=GREY)
+    for lbl, (base, num, den, k) in WC_BASE.items():
+        ws.cell(r, 1, base).font = Font(size=10); ws.cell(r, 1).border = BX
+        cc = ws.cell(r, 2, f"=IF(B{OR_[den]}=0,0,B{OR_[num]}/B{OR_[den]}*{k})")
+        cc.font = F_FX; cc.number_format = D1 if k > 1 else PCT
+        GR[base] = r; r += 1
+    BD = _bridge(cal)
+    BR_ROWS = (("年末到季报日（年）", BD["years"], "0.000", f"季报日 {BD['end']}：企业价值里只扣到这一天为止已收到的现金流"),
+               ("桥：现金与短期投资", BD["cash"], NUM, BD["note"]), ("桥：有息负债", BD["debt"], NUM, "不含经营租赁负债"),
+               ("桥：少数股东权益", BD["mi"], NUM, ""), ("桥：夹层权益", BD["mezz"], NUM, "可赎回少数股东权益"))
+    ws.cell(r, 1, f"　最近一期余额（{BD['end']}），从企业价值算到股东价值用").font = Font(bold=True, size=10); r += 1
+    for lbl, v, f, note in BR_ROWS:
+        ws.cell(r, 1, lbl).font = Font(size=10); ws.cell(r, 1).border = BX
+        cc = ws.cell(r, 2, round(float(v), 6)); cc.font = F_IN; cc.number_format = f
+        ws.cell(r, 6, note).font = Font(size=9, color=GREY)
+        OR_[lbl] = r; r += 1
     ws.cell(r, 1, "★ 期初平衡校验 = 资产 −（负债+权益）").font = Font(bold=True, size=10)
     cc = ws.cell(r, 2, f"=SUM(B{OR_['现金及等价物']}:B{OR_['其他非流动资产']})"
                        f"-SUM(B{OR_['应付账款']}:B{OR_['归母权益']})")
@@ -608,7 +666,9 @@ def build(cal: dict, path: str) -> dict:
           ("Beta（5年对标普500回归+Blume）", DC["beta"], "0.000",
            f"原始 {M['beta_raw']}，样本 {M['beta_n']} 日｜2年窗口 {M['beta2_raw']}→{M['beta2']}（{M['beta2_n']} 日）。"
            "课程：5年平滑异常，2年更适合动态高成长或刚重组的公司 —— 窗口长度是判断项"),
-          ("股权成本 Ke", None, PCT2, "Ke = Rf + Beta × ERP"),
+          ("股权成本人工调整", DC.get("ke_adj", 0.0), PCT2, DC.get("ke_adj_note") or
+           "默认 0。与外部来源的折现率差得多、又有理由时在这里加减；明确期和终值一起变"),
+          ("股权成本 Ke", None, PCT2, "Ke = Rf + Beta × ERP + 人工调整"),
           ("信用评级（可覆盖）", CO["rating"], "@", CO["rating_note"]),
           ("信用利差", CO["spread"], PCT2, CO["spread_src"]),
           ("债务成本 Kd（税前）", None, PCT2, "Kd = Rf + 信用利差（课程 Ch.4 公式）"),
@@ -620,10 +680,9 @@ def build(cal: dict, path: str) -> dict:
            "【合并边际税率】21%（联邦）+ 5%（州加权）×(1−21%) = 24.95% ≈ 25%。"
            "州税可在联邦税前扣除，所以不是简单相加。只填 21% 会让终值 NOPAT 高估 5.06%，"
            "而终值占 EV 约 67–75%。永续期不应假设税收优惠永存 —— "
-           "明细期仍用历史有效税率（见上方自动校准）"),
+           "过渡期税率从第 5 年线性走到这里"),
           ("期中折现开关（1=是 0=否）", DC["midyear"], "0", "现金流全年均匀发生时取 1"),
           ("估值基准日滚动年数", DC["roll"], "0.000", f"{ENDS[-1]} → {M['asof']}（非 12-31 财年在此体现）"),
-          ("期间已付分红与回购（百万美元）", DC.get("paid", 0.0), NUM, DC.get("paid_note") or "财年末到评估日实际付出的分红与回购"),
           ("非经营资产（加回）", DC["nonop"], NUM, "长期有价证券、权益法持股与非上市股权；短期投资已在净负债中扣除"
              + (f"。{DC['nonop_note']}" if DC.get("nonop_note") else "")),
           ("少数股东扣除方式（1=账面 2=价值）", DC["mi_mode"], "0", "价值法按其利润分成折算"),
@@ -641,10 +700,7 @@ def build(cal: dict, path: str) -> dict:
           ("终值 ROIC 收敛溢价（模式2 用）", f"=E{STR['终值 ROIC 收敛溢价（三档）']}", PCT2,
            "收敛后的终值 ROIC = 终值 WACC + 本溢价。取自上方「稳态与终值」区当前情景"),
           ("终值 Beta（向 1 收敛）", DC.get("beta_term", 1.0), "0.000",
-           "Damodaran：成熟公司 Beta 向 1 收敛。只用于终值（终值 WACC 的 Ke），明确期仍用上方 Beta"),
-          ("SBC 加回开关（0=费用化 1=加回）", 0, "0",
-           "0 = Damodaran 口径（默认）：SBC 已含在 R&D/SG&A 内，不加回，且【股数不因 SBC 摊薄】。"
-           "1 = 卖方惯例：加回 SBC，同时股数按 SBC/股价 摊薄。两件事绑在同一开关上，无法只做一半"),
+           "成熟公司 Beta 靠近 1（Damodaran：稳定增长期 0.8～1.2）。默认把上方 Beta 限在这个范围；只用于终值 WACC"),
           ]
     DCF_ROW = r
     for lbl, v, f, note in DP:
@@ -659,6 +715,12 @@ def build(cal: dict, path: str) -> dict:
         for j in range(3):
             cc = ws.cell(G_ROW + i, 2 + j)
             cc.value = str(cc.value).replace("§G§", f"$B${DR['永续增长率 g']}")
+            cc = ws.cell(OPEX_ROW["有效税率"] + i, 2 + j)
+            cc.value = str(cc.value).replace("§TT§", f"$B${DR['终值所得税率 t_term']}")
+    if isinstance(ws.cell(STR["稳态 资本开支 / 营收"], 2).value, str):
+        g_, k_, d_ = (f"$B${x}" for x in (DR["永续增长率 g"], GR["固定资产净额 / 营收"], GR["折旧率（占期初固定资产净额）"]))
+        for j in range(3):
+            cc = ws.cell(STR["稳态 资本开支 / 营收"], 2 + j, f"={k_}*({d_}+{g_})/(1+{g_})"); cc.font = F_FX
     # ---------- 收入地域加权 ERP ----------
     # AAPL 国际收入 57%、GOOGL 52%，全按美国 ERP 折现等于假设在中国和在美国赚的钱风险一样。
     # 做成【活公式 + 可覆盖的权重/CRP 明细】，而不是一个静态数字 —— 映射本身是判断项，必须可审计。
@@ -702,7 +764,8 @@ def build(cal: dict, path: str) -> dict:
         ws.cell(DR["股权风险溢价 ERP"], 2).font = F_FX
     KE, KD, WC_ = DR["股权成本 Ke"], DR["债务成本 Kd（税前）"], DR["WACC"]
     ws.cell(KE, 2).value = (f"=B{DR['无风险利率 Rf（10Y UST）']}"
-                            f"+B{DR['Beta（5年对标普500回归+Blume）']}*B{DR['股权风险溢价 ERP']}")
+                            f"+B{DR['Beta（5年对标普500回归+Blume）']}*B{DR['股权风险溢价 ERP']}"
+                            f"+B{DR['股权成本人工调整']}")
     ws.cell(KD, 2).value = f"=B{DR['无风险利率 Rf（10Y UST）']}+B{DR['信用利差']}"
     ws.cell(WC_, 2).value = (f"=(1-B{DR['债务权重 D/(D+E)']})*B{KE}+B{DR['债务权重 D/(D+E)']}"
                              f"*B{KD}*(1-B{GR['有效所得税率']})")
@@ -783,10 +846,11 @@ def build(cal: dict, path: str) -> dict:
                 ws.cell(rr, cc_).font = Font(color=GREY, size=10, italic=True)
             ws.cell(rr, 6, "⚠ 锚定开启时本行输入不生效 —— 生效值由已披露季度反推（见上方第三节）"
                     ).font = Font(size=9, color=RED)
-        if IT_ROWS.get(OTH_COST):
-            o1 = OPEX_ROW["其他经营费用 / 营收"]; pick = f"CHOOSE($B${SCEN},B{o1},C{o1},D{o1})"
-            fy = f"B{IT_ROWS['fy_rev']}"
-            ws.cell(o1, 5).value = (f"=IF($B${SW}=1,(B{IT_ROWS[OTH_COST]}+{pick}*({fy}-B{IT_ROWS[OTH_REV]}))/{fy},{pick})")
+        fy = f"B{IT_ROWS['fy_rev']}"
+        for lbl in FIRST_YEAR:
+            if lbl in IT_ROWS:
+                o1 = OPEX_ROW[lbl]; pick = f"CHOOSE($B${SCEN},B{o1},C{o1},D{o1})"
+                ws.cell(o1, 5).value = (f"=IF($B${SW}=1,(B{IT_ROWS[lbl]}+{pick}*({fy}-B{IT_ROWS[OTH_REV]}))/{fy},{pick})")
     cal["_rows"] = dict(SCEN=SCEN, G_ROW=G_ROW, M_ROW=M_ROW, CX_ROW=CX_ROW, SB_ROW=SB_ROW, IT=IT_ROWS,
                         OPEX_ROW=OPEX_ROW, STR=STR, NJ=NJ,
                         GR=GR, OR_=OR_, DR=DR, FN=FN, DG=DG_ROW, DM=DM_ROW,
@@ -803,7 +867,8 @@ def build(cal: dict, path: str) -> dict:
             cells[f"f:{f['short']}"] = ("1b_驱动分解", [x[f["short"]] for x in frows])
         for item, lbl in OPEX_LABEL.items():
             cells[f"o:{item}"] = (ws.title, [OPEX_ROW[lbl] + i for i in range(NJ)])
-            cells[f"s:稳态{item}"] = (ws.title, [STR[f"稳态 {lbl}"]])
+            if f"稳态 {lbl}" in STR:
+                cells[f"s:稳态{item}"] = (ws.title, [STR[f"稳态 {lbl}"]])
         cells["s:稳态毛利率"] = (ws.title, [STR["稳态毛利率"]])
         cells["s:终值ROIC溢价"] = (ws.title, [STR["终值 ROIC 收敛溢价（三档）"]])
         spread_sheet.attach(wb, SP, {x["key"]: cells[x["key"]] for x in SP["items"]}, ws.title)
@@ -924,7 +989,7 @@ def _statements(wb, cal, path):
     emit(wi, RPBT, "Pretax income 税前利润", hrow(INC, "税前利润"),
          lambda c, i: f"={c}{REBIT}-{c}{RIE}+{c}{RII}+{c}{RON}", NUM, True)
     emit(wi, RTAX, "Income tax 所得税", hrow(INC, "所得税"),
-         lambda c, i: f"={c}{RPBT}*{A}!$B${GR['有效所得税率']}")
+         lambda c, i: f"={c}{RPBT}*{A}!$E${R['OPEX_ROW']['有效税率']+i}")
     emit(wi, RNI, "Net income 净利润", hrow(INC, "净利润"),
          lambda c, i: f"={c}{RPBT}-{c}{RTAX}", NUM, True)
     emit(wi, RMI, "  less: NCI 少数股东损益", hrow(INC, "少数股东损益"),
@@ -933,16 +998,22 @@ def _statements(wb, cal, path):
          lambda c, i: f"={c}{RNI}-{c}{RMI}", NUM, True)
     emit(wi, RSH, "Diluted shares 摊薄股数（百万股）", hrow(SHR, "摊薄股数"),
          lambda c, i: f"={K}!{c}30", NUM, False,
-         "逐年滚动：期初 − 回购股数 + SBC股数(仅在加回口径下) + 增发股数")
+         "逐年滚动：期初 − 回购股数 + SBC 股数 + 增发股数")
     emit(wi, REPS, "Diluted EPS", [None] * NH, lambda c, i: f"={c}{RNIP}/{c}{RSH}", USD, True)
     emit(wi, RPE, "  P/E（按现价）", [None] * NH,
          lambda c, i: f"={A}!$B${OR_['现价（美元）']}/{c}{REPS}", MX)
     emit(wi, RSBC, "（备查）SBC 股份支付", hrow(CFS, "股份支付"),
          lambda c, i: f"={c}{RV}*{A}!$E${SB_ROW+i}", NUM, False,
-         "已含在上方 R&D / SG&A 内。默认口径不加回（Damodaran），故股数也不因 SBC 摊薄")
+         "已含在上方 R&D / SG&A 内，是真实成本，不加回自由现金流")
 
     # ---------- 3_Balance（行号固定 6..30）----------
     wb_ = sheet("3_Balance", "2E75B6")
+
+    def wc(lbl, i):
+        """第 i+1 年的周转天数或占比：从基期实际值起，五年线性走到目标值。"""
+        b0, b1 = f"{A}!$B${GR[WC_BASE[lbl][0]]}", f"{A}!$B${GR[lbl]}"
+        w_ = min(i + 1, WC_YEARS) / WC_YEARS
+        return b1 if w_ == 1 else f"({b0}+({b1}-{b0})*{w_:g})"
 
     def eb(row, label, hcol, fx, fmt=NUM, bold=False, note=None, fill=None, hist=None):
         h = hist if hist is not None else (hrow(BAL, hcol) if hcol else [None] * NH)
@@ -952,11 +1023,11 @@ def _statements(wb, cal, path):
        NUM, False, "模型 plug = 现金流量表期末现金")
     eb(7, "Short-term investments 短期投资", "短期投资", lambda c, i: f"={pc(c)}7")
     eb(8, "Accounts receivable 应收账款", "应收账款",
-       lambda c, i: f"={P}!{c}{RV}*{A}!$B${GR['应收周转天数 DSO']}/365")
+       lambda c, i: f"={P}!{c}{RV}*{wc('应收周转天数 DSO', i)}/365")
     eb(9, "Inventory 存货", "存货",
-       lambda c, i: f"={P}!{c}{RC}*{A}!$B${GR['存货周转天数 DIO']}/365")
+       lambda c, i: f"={P}!{c}{RC}*{wc('存货周转天数 DIO', i)}/365")
     eb(10, "Other current assets 其他流动资产", "其他流动资产",
-       lambda c, i: f"={P}!{c}{RV}*{A}!$B${GR['其他流动资产 / 营收']}")
+       lambda c, i: f"={P}!{c}{RV}*{wc('其他流动资产 / 营收', i)}")
     eb(11, "  Total current assets 流动资产合计", None, lambda c, i: f"=SUM({c}6:{c}10)", NUM, True)
     eb(12, "PP&E, net 固定资产净额", "固定资产净额",
        lambda c, i: f"={pc(c)}12-{K}!{c}16-{K}!{c}7", NUM, False,
@@ -975,10 +1046,10 @@ def _statements(wb, cal, path):
        lambda c, i: f"={pc(c)}18+{K}!{c}23", NUM, False, "期初 + 循环贷净变动")
     eb(19, "Current portion of LT debt 一年内到期债务", "一年内到期债务", lambda c, i: f"={pc(c)}19")
     eb(20, "Accounts payable 应付账款", "应付账款",
-       lambda c, i: f"={P}!{c}{RC}*{A}!$B${GR['应付周转天数 DPO']}/365")
+       lambda c, i: f"={P}!{c}{RC}*{wc('应付周转天数 DPO', i)}/365")
     eb(21, "Long-term debt 长期债务", "长期债务", lambda c, i: f"={pc(c)}21")
     eb(22, "Other current liabilities 其他流动负债", "其他流动负债",
-       lambda c, i: f"={P}!{c}{RV}*{A}!$B${GR['其他流动负债 / 营收']}")
+       lambda c, i: f"={P}!{c}{RV}*{wc('其他流动负债 / 营收', i)}")
     eb(23, "Other non-current liabilities 其他非流动负债", "其他非流动负债", lambda c, i: f"={pc(c)}23")
     eb(24, "  Total liabilities 负债合计", None,
        lambda c, i: f"=SUM({c}18:{c}23)", NUM, True)
@@ -1053,9 +1124,11 @@ def _statements(wb, cal, path):
        lambda c, i: f"={B_}!{pc(c)}12*{A}!$B${GR['折旧率（占期初固定资产净额）']}",
        NUM, False, "期初固定资产净额 × 折旧率（分子分母口径一致）")
     ek(8, "+ Amortization 无形摊销", hrow(CFS, "摊销"),
-       lambda c, i: f"={P}!{c}{RV}*{A}!$B${GR['无形摊销 / 营收']}")
+       lambda c, i: (f"=MIN({P}!{c}{RV}*{A}!$B${GR['无形摊销 / 营收']},MAX(0,{B_}!{pc(c)}14"
+                     f"-({A}!$B${OR_['商誉与无形资产']}-{A}!$B${OR_['有限年限无形资产（可摊销部分）']})))"),
+       NUM, False, "营收 × 摊销率，最多摊到有限年限的无形资产摊完为止（商誉不摊）")
     ek(9, "+ SBC 股份支付", hrow(CFS, "股份支付"), lambda c, i: f"={P}!{c}{RSBC}",
-       NUM, False, "非现金费用，会计上必然加回 OCF；是否在 FCFF 中加回是另一回事（见 5_DCF）")
+       NUM, False, "非现金费用，会计上加回经营现金流；自由现金流 FCFF 不加回")
     for row, lbl, rr in [(10, "− ΔAccounts receivable 应收增加", 8),
                          (11, "− ΔInventory 存货增加", 9),
                          (12, "− ΔOther current assets 其他流动资产增加", 10)]:
@@ -1097,10 +1170,9 @@ def _statements(wb, cal, path):
        lambda c, i: f"={pc(c)}27+{c}25", NUM, True)
     ek(28, "  回购股数（百万股）", [None] * NH,
        lambda c, i: f"=-{c}21/{A}!$B${FN['回购均价（美元/股）']}")
-    ek(29, "  SBC 增发股数（仅在加回口径下）", [None] * NH,
-       lambda c, i: (f"=IF({A}!$B${DR['SBC 加回开关（0=费用化 1=加回）']}=1,"
-                     f"{P}!{c}{RSBC}/{A}!$B${FN['回购均价（美元/股）']},0)"),
-       NUM, False, "Damodaran：既然现金流已罚过 SBC，就不该再摊薄股数。两者绑在同一开关上")
+    ek(29, "  SBC 增发股数", [None] * NH,
+       lambda c, i: f"={P}!{c}{RSBC}/{A}!$B${FN['回购均价（美元/股）']}",
+       NUM, False, "只影响预测的每股收益；每股内在价值用当前股数，SBC 已作为费用扣除")
     # 起点必须是【当前在外股数】，不能用上一年的加权平均摊薄股数 ——
     # 后者是整个财年的平均值，已经含了该年回购的一半效应，再往下滚会把回购算两遍。
     # 实测 AAPL：加权平均 15,005 vs 当前在外 14,594，差 411 百万股（2.8%），
@@ -1113,10 +1185,9 @@ def _statements(wb, cal, path):
     ek(18, "Free cash flow (OCF − capex) 自由现金流", [None] * NH,
        lambda c, i: f"={c}15+{c}16", NUM, True)
     ek(19, "FCFF（无杠杆自由现金流）", [None] * NH,
-       lambda c, i: (f"={P}!{c}{REBIT}*(1-{A}!$B${GR['有效所得税率']})+{c}7+{c}8"
-                     f"+IF({A}!$B${DR['SBC 加回开关（0=费用化 1=加回）']}=1,{c}9,0)"
+       lambda c, i: (f"={P}!{c}{REBIT}*(1-{A}!$E${R['OPEX_ROW']['有效税率']+i})+{c}7+{c}8"
                      f"+{c}16+SUM({c}10:{c}14)"), NUM, True,
-       "EBIT×(1−t) + 折旧 + 摊销 [+ SBC 仅在加回口径下] − 资本开支 + 营运资本变动")
+       "EBIT×(1−当年税率) + 折旧 + 摊销 − 资本开支 + 营运资本变动")
     cal["_ref"] = dict(RV=RV, RC=RC, RGP=RGP, REBIT=REBIT, RPBT=RPBT, RTAX=RTAX, RNI=RNI,
                        RMI=RMI, RNIP=RNIP, RSH=RSH, REPS=REPS, RSBC=RSBC, RIE=RIE, RII=RII, RRD=RRD)
     return _dcf_sheet(wb, cal, path)
@@ -1170,26 +1241,26 @@ def _dcf_sheet(wb, cal, path):
     RFr = r; r = put(r, "无风险利率 Rf（10Y UST）", f"={A}!B{DR['无风险利率 Rf（10Y UST）']}", PCT2, False, None, True)
     ERr = r; r = put(r, "股权风险溢价 ERP", f"={A}!B{DR['股权风险溢价 ERP']}", PCT2, False, None, True)
     BEr = r; r = put(r, "Beta（5年 + Blume）", f"={A}!B{DR['Beta（5年对标普500回归+Blume）']}", "0.000", False, None, True)
-    KEr = r; r = put(r, "股权成本 Ke = Rf + β×ERP", f"=B{RFr}+B{BEr}*B{ERr}", PCT2, True)
+    AJr = r; r = put(r, "股权成本人工调整", f"={A}!B{DR['股权成本人工调整']}", PCT2, False, None, True)
+    KEr = r; r = put(r, "股权成本 Ke = Rf + β×ERP + 人工调整", f"=B{RFr}+B{BEr}*B{ERr}+B{AJr}", PCT2, True)
     RTr = r; r = put(r, "信用评级（合成，可覆盖）", f"={A}!B{DR['信用评级（可覆盖）']}", "@", False,
                      "Altman Z 推导的默认值；已知实际 S&P 评级时请在假设页直接改", True)
     SPr = r; r = put(r, "信用利差", f"={A}!B{DR['信用利差']}", PCT2, False, CO["spread_src"], True)
     KDr = r; r = put(r, "债务成本 Kd = Rf + 信用利差", f"=B{RFr}+B{SPr}", PCT2, True,
                      "课程 Ch.4：kd = 无风险利率 + 国家违约利差 + 公司违约利差（美国视为无国家违约利差）")
-    TXr = r; r = put(r, "有效所得税率 t", f"={A}!B{GR['有效所得税率']}", PCT2, False, None, True)
+    TXr = r; r = put(r, "有效所得税率 t", f"={A}!B{GR['有效所得税率']}", PCT2, False, "只用于明确期债务税盾", True)
     WDr = r; r = put(r, "债务权重 D/(D+E)", f"={A}!B{DR['债务权重 D/(D+E)']}", PCT2, False, None, True)
     WCr = r; r = put(r, "WACC", f"=(1-B{WDr})*B{KEr}+B{WDr}*B{KDr}*(1-B{TXr})", PCT2, True)
     BTr = r; r = put(r, "终值 Beta（向 1 收敛）", f"={A}!B{DR['终值 Beta（向 1 收敛）']}", "0.000", False,
-                     "Damodaran：成熟公司 Beta 向 1 收敛；只用于终值", True)
+                     "成熟公司 Beta 靠近 1；只用于终值 WACC", True)
+    TTr = r; r = put(r, "终值所得税率 t_term", f"={A}!B{DR['终值所得税率 t_term']}", PCT2, False,
+                     "联邦加州的合并边际税率；永续期不应假设税收优惠永存", True)
     WTr = r; r = put(r, "终值 WACC（终值 Beta）",
-                     f"=(1-B{WDr})*(B{RFr}+B{BTr}*B{ERr})+B{WDr}*B{KDr}*(1-B{TXr})", PCT2, True,
-                     "终值的分母与 ROIC 收敛基准用它；明确期与终值折现到今天仍用上方 WACC")
+                     f"=(1-B{WDr})*(B{RFr}+B{BTr}*B{ERr}+B{AJr})+B{WDr}*B{KDr}*(1-B{TTr})", PCT2, True,
+                     "终值的分母与 ROIC 收敛基准用它；过渡期折现率从上方 WACC 线性走到这里")
     GTr = r; r = put(r, "永续增长率 g", f"={A}!B{DR['永续增长率 g']}", PCT2, False,
                      "Damodaran 规则：g ≤ Rf。当前 Rf 见上方第 1 行", True)
     MYr = r; r = put(r, "期中折现开关", f"={A}!B{DR['期中折现开关（1=是 0=否）']}", "0", False, None, True)
-    SBr = r; r = put(r, "SBC 加回开关（0=费用化 1=加回）",
-                     f"={A}!B{DR['SBC 加回开关（0=费用化 1=加回）']}", "0", False,
-                     "0 = Damodaran（默认）：SBC 是真实成本，不加回；股数也不因 SBC 摊薄", True)
     r += 1
 
     r = sec(r, "二、自由现金流 FCFF 与现值")
@@ -1199,23 +1270,28 @@ def _dcf_sheet(wb, cal, path):
         cc.alignment = Alignment(horizontal="center")
     r += 1
     Er = r;  r = row(r, "EBIT（= Operating income）", lambda c, s, i: f"={P}!{s}{RF['REBIT']}")
-    EAr = r; r = row(r, "EBIT × (1 − t)", lambda c, s, i: f"={c}{Er}*(1-$B${TXr})")
+    TYr = r; r = row(r, "当年税率", lambda c, s, i: f"={A}!$E${R['OPEX_ROW']['有效税率']+i}", PCT2, False,
+                     "第 1–5 年为判断值，过渡期线性走到终值税率")
+    EAr = r; r = row(r, "EBIT × (1 − t)", lambda c, s, i: f"={c}{Er}*(1-{c}{TYr})")
     DPr = r; r = row(r, "+ 折旧", lambda c, s, i: f"={K}!{s}7")
     AMr = r; r = row(r, "+ 无形摊销", lambda c, s, i: f"={K}!{s}8")
-    SCr = r; r = row(r, "+ SBC（仅在加回口径下）",
-                     lambda c, s, i: f"=IF($B${SBr}=1,{K}!{s}9,0)", NUM, False,
-                     "默认 0。加回会同时打开股数的 SBC 摊薄 —— 两件事绑在一起")
     CXr = r; r = row(r, "− 资本开支", lambda c, s, i: f"={K}!{s}16")
     WKr = r; r = row(r, "营运资本变动（现金影响）", lambda c, s, i: f"=SUM({K}!{s}10:{s}14)")
-    FFr = r; r = row(r, "FCFF", lambda c, s, i: f"={c}{EAr}+{c}{DPr}+{c}{AMr}+{c}{SCr}+{c}{CXr}+{c}{WKr}", NUM, True)
-    Tr = r;  r = row(r, "折现年数 t", lambda c, s, i: i + 1, "0")
-    DFr = r; r = row(r, "折现因子", lambda c, s, i: f"=1/(1+$B${WCr})^({c}{Tr}-0.5*$B${MYr})", "0.0000")
+    FFr = r; r = row(r, "FCFF", lambda c, s, i: f"={c}{EAr}+{c}{DPr}+{c}{AMr}+{c}{CXr}+{c}{WKr}", NUM, True)
+    NJ = R["NJ"]
+    # 过渡权重：第 1–5 年为 0，末年为 1。折现率、税率、各判断项用同一条线
+    X = [0.0 if i < NJ else (i + 1 - NJ) / (NY - NJ) for i in range(NY)]
+    def rate(i, off=""):
+        return f"($B${WCr}{off})" if not X[i] else f"($B${WCr}+($B${WTr}-$B${WCr})*{i + 1 - NJ}/{NY - NJ}{off})"
+    WYr = r; r = row(r, "当年折现率", lambda c, s, i: f"={rate(i)}", PCT2, False,
+                     "第 1–5 年用 WACC，过渡期线性走到终值 WACC：风险随公司成熟逐步变化，不在终值那一年突然跳")
+    CEr = r; r = row(r, "年末累计折现系数", lambda c, s, i: f"=(1+{c}{WYr})" + (f"*{CL(1 + i)}{r}" if i else ""), "0.0000")
+    DFr = r; r = row(r, "折现因子", lambda c, s, i: f"=(1+{c}{WYr})^(0.5*$B${MYr})/{c}{CEr}", "0.0000", False,
+                     "期中折现：当年现金流平均在年中收到")
     PVr = r; r = row(r, "FCFF 现值", lambda c, s, i: f"={c}{FFr}*{c}{DFr}", NUM, True)
     r += 1
 
     r = sec(r, "三、终值（Damodaran 一致性：稳态再投资率 = g / ROIC）")
-    TTr = r; r = put(r, "终值所得税率 t_term", f"={A}!B{DR['终值所得税率 t_term']}", PCT2, False,
-                     "美国联邦法定 21%；永续期不应假设税收优惠永存", True)
     TEr = r; r = put(r, f"{YE[-1]} EBIT", f"={CL(1+NY)}{Er}")
     TNr = r; r = put(r, f"{YE[-1]} 营运资本 NWC", f"={B_}!{CC[-1]}31")
     TPr = r; r = put(r, f"{YE[-1]} 固定资产净额", f"={B_}!{CC[-1]}12")
@@ -1253,15 +1329,15 @@ def _dcf_sheet(wb, cal, path):
     DEr = r; r = put(r, "★ 终值是否降级（1=是）",
                      f"=IF(OR(B{ICr}<=0,B{ROr}<=B{WTr},B{RRr}>=1,B{RRr}<0),1,0)", "0", True,
                      "投入资本为负、或 ROIC ≤ WACC、或再投资率越界时，Gordon 式的 (1−g/ROIC) "
-                     "会失真甚至变号。此时降级为【无增长永续】TV = NOPAT/WACC —— "
-                     "经济上正确：ROIC 不高于 WACC 时增长不创造价值。"
+                     "会失真甚至变号。此时降级为【无增长永续】TV = NOPAT×(1+g)/WACC —— "
+                     "经济上正确：ROIC 不高于 WACC 时增长不创造价值；乘 (1+g) 是因为终值看的是下一年的利润。"
                      "修正 IC 口径后，负投入资本这一触发条件对正常经营的公司已不应出现")
     TFr = r; r = put(r, "终值 FCFF",
-                     f"=IF(B{DEr}=1,B{NPr},B{TEr}*(1+B{GTr})*(1-B{TTr})*(1-B{RRr}))", NUM, True)
+                     f"=B{NPr}*(1+B{GTr})*IF(B{DEr}=1,1,1-B{RRr})", NUM, True)
     TVr = r; r = put(r, "终值 TV",
-                     f"=IF(B{DEr}=1,B{NPr}/B{WTr},B{TFr}/(B{WTr}-B{GTr}))", NUM, True,
-                     "未降级：FCFF终 /(终值 WACC − g)　｜　已降级：NOPAT / 终值 WACC")
-    PTr = r; r = put(r, "终值现值 PV(TV)", f"=B{TVr}/(1+B{WCr})^({NY}-0.5*B{MYr})", NUM, True)
+                     f"=B{TFr}/(B{WTr}-IF(B{DEr}=1,0,B{GTr}))", NUM, True,
+                     "未降级：FCFF终 /(终值 WACC − g)　｜　已降级：NOPAT×(1+g) / 终值 WACC")
+    PTr = r; r = put(r, "终值现值 PV(TV)", f"=B{TVr}*{CL(1+NY)}{DFr}", NUM, True, "与末年现金流用同一个折现因子")
     GSr = r; r = put(r, "〔交叉校验〕可持续增长 g =（1−派息率）× ROE",
                      CO["g_sustainable"], PCT, False,
                      ("课程公式表。与上方 g = RR × ROIC 是两个口径（股权侧 vs 企业侧），"
@@ -1276,23 +1352,13 @@ def _dcf_sheet(wb, cal, path):
     EV0 = r; r = put(r, f"企业价值 EV（{PR['annual'][-1]} 基准）", f"=B{S1}+B{S2}", NUM, True)
     RLr = r; r = put(r, "估值基准日滚动年数", f"={A}!B{DR['估值基准日滚动年数']}", "0.000", False,
                      "财年末 → 评估日。非 12-31 财年在此体现", True)
+    RQr = r; r = put(r, "年末到季报日（年）", f"={A}!B{OR_['年末到季报日（年）']}", "0.000", False,
+                     "最近一期季报的日期；下面的净负债取自这一期", True)
     EVr = r; r = put(r, "企业价值 EV（滚动至评估日）",
-                     f"=B{EV0}*(1+B{WCr})^B{RLr}-B{FFr}*B{RLr}*(1+B{WCr})^(B{RLr}/2)", NUM, True,
-                     "滚动后扣除财年末至评估日已实现的自由现金流")
-    ND0r = r; r = put(r, "净负债（基期年末）",
-                     f"={A}!B{OR_['短期借款']}+{A}!B{OR_['一年内到期债务']}+{A}!B{OR_['长期债务']}"
-                     f"-{A}!B{OR_['现金及等价物']}-{A}!B{OR_['短期投资']}", NUM, False,
-                     "经营租赁负债【不】计入 —— ASC 842 下租金已在 EBIT 内扣除，再计入即重复扣")
-    CYr = r; r = put(r, "期间税后净利息",
-                     f"=(({A}!B{OR_['短期借款']}+{A}!B{OR_['一年内到期债务']}+{A}!B{OR_['长期债务']})*{A}!B{GR['有息负债利率']}"
-                     f"-({A}!B{OR_['现金及等价物']}+{A}!B{OR_['短期投资']})*{A}!B{GR['现金收益率']})*(1-B{TXr})*B{RLr}",
-                     NUM, False, "首年利息口径 × 已过年数")
-    PDr = r; r = put(r, "期间已付分红与回购", f"={A}!B{DR['期间已付分红与回购（百万美元）']}", NUM, False,
-                     "实际付出去的钱，离开了公司", True)
-    NBr = r; r = put(r, "净负债（基期年末 + 期间利息与分红回购，未减期间现金流）", f"=B{ND0r}+B{CYr}+B{PDr}", NUM, False,
-                     "敏感性表用它：期间现金流在 EV 与净负债里一减一加，抵消")
-    NDr = r; r = put(r, "减：净负债（推算到评估日）", f"=B{NBr}-B{FFr}*B{RLr}*(1+B{WCr})^(B{RLr}/2)", NUM, False,
-                     "期间自由现金流已从 EV 扣除，它留在公司里，减少净负债")
+                     f"=B{EV0}*(1+B{WCr})^B{RLr}-B{FFr}*B{RQr}*(1+B{WCr})^(B{RLr}-B{RQr}/2)", NUM, True,
+                     "扣掉年末到季报日已经收到的自由现金流：这部分已在季报的现金和债务里")
+    NDr = r; r = put(r, "减：净负债（最近一期季报）", f"={A}!B{OR_['桥：有息负债']}-{A}!B{OR_['桥：现金与短期投资']}", NUM, False,
+                     "有息负债 − 现金 − 短期投资。经营租赁负债【不】计入 —— ASC 842 下租金已在 EBIT 内扣除，再计入即重复扣")
     NOr = r; r = put(r, "加：非经营资产", f"={A}!B{DR['非经营资产（加回）']}", NUM, False,
                      "长期有价证券、权益法持股与非上市股权（短期投资已在净负债中扣除）", True)
     FNr = r; r = put(r, "加：增发募资净额（现值）",
@@ -1302,8 +1368,8 @@ def _dcf_sheet(wb, cal, path):
     MMr = r; r = put(r, "少数股东扣除方式", f"={A}!B{DR['少数股东扣除方式（1=账面 2=价值）']}", "0", False, None, True)
     MSr = r; r = put(r, "少数股东利润占比", f"={A}!B{GR['少数股东损益占比']}", PCT2, False, None, True)
     MIr = r; r = put(r, "减：少数股东权益",
-                     f"=IF(B{MMr}=1,{A}!B{OR_['少数股东权益']},B{GXr}*B{MSr})")
-    MZr = r; r = put(r, "减：夹层权益（可赎回少数股东权益）", f"={A}!B{OR_['夹层权益']}")
+                     f"=IF(B{MMr}=1,{A}!B{OR_['桥：少数股东权益']},B{GXr}*B{MSr})")
+    MZr = r; r = put(r, "减：夹层权益（可赎回少数股东权益）", f"={A}!B{OR_['桥：夹层权益']}")
     EQr = r; r = put(r, "归母股权价值", f"=B{GXr}-B{MIr}-B{MZr}", NUM, True)
     SHr = r; r = put(r, "当前摊薄股数（百万股，含增发）",
                      f"={A}!B{OR_['摊薄股数（百万股）']}+{A}!B{FN['增发股数（百万股）']}", NUM, False,
@@ -1321,8 +1387,8 @@ def _dcf_sheet(wb, cal, path):
                      "由 Gordon 终值反解。若远高于同业成熟公司的 EV/EBITDA，说明终值假设过于乐观")
     XPr = r; r = put(r, f"{YE[-1]} 归母净利", f"={P}!{CC[-1]}{RF['RNIP']}")
     XEr = r; r = put(r, "模型隐含的退出 P/E（终值权益 / 终值净利）",
-                     f"=(B{TVr}-({A}!B{OR_['短期借款']}+{A}!B{OR_['一年内到期债务']}+{A}!B{OR_['长期债务']}))/B{XPr}",
-                     MX, False, "粗略口径：终值 EV 扣基期有息负债。仅作量级对照")
+                     f"=(B{TVr}-{A}!B{OR_['桥：有息负债']})/B{XPr}",
+                     MX, False, "粗略口径：终值 EV 扣当前有息负债。仅作量级对照")
     TMr = r; r = put(r, "理论倍数 = (1+g)/(终值 WACC − g)", f"=(1+B{GTr})/(B{WTr}-B{GTr})", MX, False,
                      "课程：资本化率 = 1/倍数 < 折现率；增长越高，两者差距越大")
     r += 1
@@ -1342,6 +1408,15 @@ def _dcf_sheet(wb, cal, path):
             "差距大到一定程度就该改用目标资本结构，并对 β 做去杠杆/再杠杆")
     r += 1
 
+    # 各 WACC 档的折现因子：整条折现率路径平移。敏感性表与 6_Engine 共用
+    w.cell(r, 1, "〔辅助〕WACC 平移后的折现因子").font = Font(bold=True, size=10, color=GREY); r += 1
+    DFO = {}
+    for off in WACC_OFFS:
+        ce = r; r = row(r, f"〔辅助〕{off:+.0%} 年末累计折现系数",
+                        lambda c, s, i: f"=(1+{c}{WYr}+{off})" + (f"*{CL(1 + i)}{r}" if i else ""), "0.0000")
+        DFO[off] = r; r = row(r, f"〔辅助〕{off:+.0%} 折现因子", lambda c, s, i: f"=(1+{c}{WYr}+{off})^(0.5*$B${MYr})/{c}{ce}", "0.0000")
+    r += 1
+
     r = sec(r, "七、敏感性：每股内在价值（行 = WACC，列 = 永续增长率 g；本表只变终值 g，"
                "过渡期增速按基准 g —— 过渡期跟着 g 变的完整重算见下方引擎各表）")
     SHROW = r
@@ -1349,40 +1424,38 @@ def _dcf_sheet(wb, cal, path):
     for i, off in enumerate((-.01, -.005, 0.0, .005, .01)):      # 中间档 = 生效 g（公式引用；美债低于 2.5% 时 g 跟着降）
         cc = w.cell(r, 2 + i, f"=$B${GTr}+{off}"); cc.font = F_COL; cc.fill = P_B; cc.number_format = PCT2
     r += 1
-    for off in (-0.02, -0.01, 0.0, 0.01, 0.02):
+    for off in WACC_OFFS:
         cc = w.cell(r, 1, f"=$B${WCr}+{off}"); cc.font = F_COL; cc.fill = P_H; cc.number_format = PCT2
         for i in range(5):
             col = CL(2 + i)
-            pv = "+".join(f"${CL(2+t)}${FFr}/(1+$A{r})^({t+1}-0.5*$B${MYr})" for t in range(NY))
+            pv = "+".join(f"${CL(2+t)}${FFr}*${CL(2+t)}${DFO[off]}" for t in range(NY))
             # 终值 ROIC 按「终值 ROIC 处理」开关取生效值，与主模型一致：模式 2 = 本行 WACC + 收敛溢价。
             # 此前直接用计算值，开关拨到 2（或因此降级）时整张敏感性表与主模型不符（变异测试发现）
-            # 终值 WACC = 本行 WACC −（Beta − 终值 Beta）× ERP ×（1 − Wd），与主模型同式
-            wt = f"($A{r}-($B${BEr}-$B${BTr})*$B${ERr}*(1-$B${WDr}))"
+            wt = f"($A{r}+$B${WTr}-$B${WCr})"             # 终值 WACC 与 WACC 一起平移
             roic = (f"IF({A}!$B${DR['终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）']}=2,"
                     f"{wt}+{A}!$B${DR['终值 ROIC 收敛溢价（模式2 用）']},"
                     f"($B${NAr}/$B${ICr}))")              # 调整后 NOPAT / 生效 IC，与终值节同口径
             rr_ = f"({col}${SHROW}/{roic})"
             nopat = f"($B${TEr}*(1-$B${TTr}))"
             deg = f"OR($B${ICr}<=0,{roic}<={wt},{rr_}>=1,{rr_}<0)"
-            tv = (f"IF({deg},{nopat}/{wt},"
-                  f"$B${TEr}*(1+{col}${SHROW})*(1-$B${TTr})*(1-{rr_})/({wt}-{col}${SHROW}))")
-            tvpv = f"({tv})/(1+$A{r})^({NY}-0.5*$B${MYr})"
-            ev = f"(({pv})+{tvpv})*(1+$A{r})^$B${RLr}"      # 期间现金流不扣，净负债也不减它（NBr）
-            gx = f"({ev}-$B${NBr}+$B${NOr}+$B${FNr})"
-            eq = (f"{gx}*(1-IF($B${MMr}=1,0,$B${MSr}))-IF($B${MMr}=1,{A}!$B${OR_['少数股东权益']},0)"
-                  f"-{A}!$B${OR_['夹层权益']}")
+            tv = f"{nopat}*(1+{col}${SHROW})*IF({deg},1/{wt},(1-{rr_})/({wt}-{col}${SHROW}))"
+            tvpv = f"{tv}*${CL(1+NY)}${DFO[off]}"
+            ev = (f"(({pv})+{tvpv})*(1+$A{r})^$B${RLr}"
+                  f"-$B${FFr}*$B${RQr}*(1+$A{r})^($B${RLr}-$B${RQr}/2)")
+            gx = f"({ev}-$B${NDr}+$B${NOr}+$B${FNr})"
+            eq = (f"{gx}*(1-IF($B${MMr}=1,0,$B${MSr}))-IF($B${MMr}=1,{A}!$B${OR_['桥：少数股东权益']},0)"
+                  f"-{A}!$B${OR_['桥：夹层权益']}")
             cc = w.cell(r, 2 + i, f"=({eq})/$B${SHr}"); cc.font = F_FX; cc.number_format = USD
         r += 1
     w.cell(r, 1, "★ 中心格（生效 WACC，且 g = 生效值）应等于上方「每股内在价值」").font = Font(size=9, color="006400")
 
-    _engine(wb, cal, dict(WC=WCr, GT=GTr, MY=MYr, RL=RLr, TT=TTr, ND=NBr, NO=NOr, FN=FNr,
-                          BE=BEr, BT=BTr, ER=ERr, WD=WDr,
+    _engine(wb, cal, dict(WC=WCr, WT=WTr, GT=GTr, MY=MYr, RL=RLr, RQ=RQr, TT=TTr, ND=NDr, NO=NOr, FN=FNr, DFO=DFO,
                           MM=MMr, MS=MSr, SH=SHr, PS=PSr, GSTART=r + 2, DCF=w))
     wb.save(path)
     return dict(path=path, rows=dict(PS=PSr, WC=WCr, GT=GTr, EQ=EQr, GX=GXr, EV=EVr, EV0=EV0,
                                      ND=NDr, NO=NOr, FN=FNr, SH=SHr, FF=FFr, TT=TTr, RO=ROr,
                                      RR=RRr, TF=TFr, TV=TVr, IC=ICr, S1=S1, S2=S2, TW=TWr,
-                                     MI=MIr, MM=MMr, MS=MSr, RL=RLr, MY=MYr, SB=SBr))
+                                     MI=MIr, MM=MMr, MS=MSr, RL=RLr, MY=MYr))
 
 
 # ============================================================
@@ -1397,7 +1470,7 @@ def _engine(wb, cal, D_):
     GR, OR_, DR = R["GR"], R["OR_"], R["DR"]
     NY = R["NY"]; G_ROW, M_ROW, CX_ROW, SB_ROW = R["G_ROW"], R["M_ROW"], R["CX_ROW"], R["SB_ROW"]
     RDR, SGR, OTR = (R["OPEX_ROW"][x + " / 营收"] for x in ("研发费用", "销售及管理费用", "其他经营费用"))
-    NJ = R["NJ"]
+    NJ, TXR = R["NJ"], R["OPEX_ROW"]["有效税率"]
     A = "'1_Assumptions'"; DS = "'5_DCF'"
     w = wb.create_sheet("6_Engine"); w.sheet_properties.tabColor = "7F7F7F"
     w.column_dimensions["A"].width = 26
@@ -1417,35 +1490,31 @@ def _engine(wb, cal, D_):
         ("基期营业收入", f"={OO('基期营业收入')}"),
         ("期初固定资产净额", f"={OO('固定资产净额')}"),
         ("期初商誉与无形", f"={OO('商誉与无形资产')}"),
+        ("其中不摊销部分", f"={OO('商誉与无形资产')}-{OO('有限年限无形资产（可摊销部分）')}"),
         ("期初研发资本", f"={OO('期初研发资本（Damodaran）')}"),
         ("其他非流动资产净额", f"={OO('其他非流动资产')}-{OO('其他非流动负债')}"),
         ("期初 NWC", f"={OO('应收账款')}+{OO('存货')}+{OO('其他流动资产')}"
                      f"-{OO('应付账款')}-{OO('其他流动负债')}"),
         ("折旧率", f"={G('折旧率（占期初固定资产净额）')}"),
         ("无形摊销率", f"={G('无形摊销 / 营收')}"),
-        ("有效税率", f"={G('有效所得税率')}"),
         ("研发资本化开关", f"={A}!B{DR['研发资本化开关（1=开 0=关）']}"),
         ("研发摊销年限", f"={A}!B{DR['研发摊销年限（年）']}"),
-        ("SBC 加回开关", f"={A}!B{DR['SBC 加回开关（0=费用化 1=加回）']}"),
         ("终值税率", f"={DS}!B{D_['TT']}"),
         ("WACC（生效）", f"={DS}!B{D_['WC']}"),
         ("永续 g（生效）", f"={DS}!B{D_['GT']}"),
-        ("期中折现开关", f"={DS}!B{D_['MY']}"),
+        ("终值 WACC 与 WACC 之差（率）", f"={DS}!B{D_['WT']}-{DS}!B{D_['WC']}"),
         ("滚动年数", f"={DS}!B{D_['RL']}"),
+        ("年末到季报日年数", f"={DS}!B{D_['RQ']}"),
         ("净负债", f"={DS}!B{D_['ND']}"),
         ("非经营资产", f"={DS}!B{D_['NO']}"),
         ("募资净额现值", f"={DS}!B{D_['FN']}"),
         ("少数股东方式", f"={DS}!B{D_['MM']}"),
         ("少数股东占比", f"={DS}!B{D_['MS']}"),
-        ("账面少数股东权益", f"={OO('少数股东权益')}"),
-        ("账面夹层权益", f"={OO('夹层权益')}"),
+        ("账面少数股东权益", f"={OO('桥：少数股东权益')}"),
+        ("账面夹层权益", f"={OO('桥：夹层权益')}"),
         ("总股本", f"={DS}!B{D_['SH']}"),
         ("终值ROIC模式", f"={A}!B{DR['终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）']}"),
         ("终值ROIC溢价", f"={A}!B{DR['终值 ROIC 收敛溢价（模式2 用）']}"),
-        ("Beta", f"={DS}!B{D_['BE']}"),
-        ("终值Beta", f"={DS}!B{D_['BT']}"),
-        ("ERP", f"={DS}!B{D_['ER']}"),
-        ("债务权重", f"={DS}!B{D_['WD']}"),
     ]
     AR = {}
     for lbl, f in anchors:
@@ -1521,9 +1590,8 @@ def _engine(wb, cal, D_):
                     _b5 = f"({LG(NJ)}-{_DG})"
                     gexp = (lambda t, _g0=_g0, _gt=gtexp, _b5=_b5, _dr=_dr, _DG=_DG: _g0(t) if t <= NJ else
                             f"({_b5}+({_gt}-{_b5})*{t - NJ}/{NY - NJ}+{_DG}{_dr})")
-                # 终值 WACC：本行 WACC −（Beta − 终值 Beta）× ERP ×（1 − Wd）
-                wt = (f"({wexp}-($B${AR['Beta']}-$B${AR['终值Beta']})*$B${AR['ERP']}"
-                      f"*(1-$B${AR['债务权重']}))")
+                wt = f"({wexp}+$B${AR['终值 WACC 与 WACC 之差（率）']})"
+                DF = D_["DFO"][xv if mode == "wacc_gm" else 0.0]         # 5_DCF 里同一 WACC 档的折现因子行
                 for t in range(1, NY + 1):
                     p_rev = f"$B${AR['基期营业收入']}" if t == 1 else f"{yc(t-1,0)}{r}"
                     p_ppe = f"$B${AR['期初固定资产净额']}" if t == 1 else f"{yc(t-1,5)}{r}"
@@ -1537,25 +1605,27 @@ def _engine(wb, cal, D_):
                     w[f"{yc(t,3)}{r}"] = f"={p_ppe}*$B${AR['折旧率']}"
                     w[f"{yc(t,4)}{r}"] = f"={yc(t,0)}{r}*{A}!$E${CX_ROW+t-1}"
                     w[f"{yc(t,5)}{r}"] = f"={p_ppe}+{yc(t,4)}{r}-{yc(t,3)}{r}"
-                    w[f"{yc(t,6)}{r}"] = f"={yc(t,0)}{r}*$B${AR['无形摊销率']}"
+                    w[f"{yc(t,6)}{r}"] = (f"=MIN({yc(t,0)}{r}*$B${AR['无形摊销率']},"
+                                          f"MAX(0,{p_gwi}-$B${AR['其中不摊销部分']}))")
                     w[f"{yc(t,7)}{r}"] = f"={p_gwi}-{yc(t,6)}{r}"
                     w[f"{yc(t,8)}{r}"] = (f"={p_rda}+{yc(t,0)}{r}*{A}!$E${RDR+t-1}"
                                           f"-{p_rda}/$B${AR['研发摊销年限']}")
-                    w[f"{yc(t,9)}{r}"] = (f"={yc(t,0)}{r}*{G('应收周转天数 DSO')}/365"
-                                          f"+{yc(t,1)}{r}*{G('存货周转天数 DIO')}/365"
-                                          f"+{yc(t,0)}{r}*{G('其他流动资产 / 营收')}"
-                                          f"-{yc(t,1)}{r}*{G('应付周转天数 DPO')}/365"
-                                          f"-{yc(t,0)}{r}*{G('其他流动负债 / 营收')}")
-                    w[f"{yc(t,10)}{r}"] = (f"={yc(t,2)}{r}*(1-$B${AR['有效税率']})"
+                    def wc(k, t=t):
+                        b0, b1 = G(WC_BASE[k][0]), G(k)
+                        x_ = min(t, WC_YEARS) / WC_YEARS
+                        return b1 if x_ == 1 else f"({b0}+({b1}-{b0})*{x_:g})"
+                    w[f"{yc(t,9)}{r}"] = (f"={yc(t,0)}{r}*{wc('应收周转天数 DSO')}/365"
+                                          f"+{yc(t,1)}{r}*{wc('存货周转天数 DIO')}/365"
+                                          f"+{yc(t,0)}{r}*{wc('其他流动资产 / 营收')}"
+                                          f"-{yc(t,1)}{r}*{wc('应付周转天数 DPO')}/365"
+                                          f"-{yc(t,0)}{r}*{wc('其他流动负债 / 营收')}")
+                    w[f"{yc(t,10)}{r}"] = (f"={yc(t,2)}{r}*(1-{A}!$E${TXR+t-1})"
                                            f"+{yc(t,3)}{r}+{yc(t,6)}{r}"
-                                           f"+IF($B${AR['SBC 加回开关']}=1,"
-                                           f"{yc(t,0)}{r}*{A}!$E${SB_ROW+t-1},0)"
                                            f"-{yc(t,4)}{r}-({yc(t,9)}{r}-{p_nwc})")
                     for k in range(W_):
                         w[f"{yc(t,k)}{r}"].number_format = NUM
                         w[f"{yc(t,k)}{r}"].font = F_FX
-                pv = "+".join(f"{yc(t,10)}{r}/(1+{wexp})^({t}-0.5*$B${AR['期中折现开关']})"
-                              for t in range(1, NY + 1))
+                pv = "+".join(f"{yc(t,10)}{r}*{DS}!${CL(1+t)}${DF}" for t in range(1, NY + 1))
                 w[f"{SC['PV']}{r}"] = f"={pv}"
                 w[f"{SC['IC']}{r}"] = (f"={yc(NY,9)}{r}+{yc(NY,5)}{r}+{yc(NY,7)}{r}"
                                        f"+$B${AR['其他非流动资产净额']}"
@@ -1570,16 +1640,14 @@ def _engine(wb, cal, D_):
                 w[f"{SC['RR']}{r}"] = f"=IF({SC['ROIC']}{r}=0,9,{gtexp}/{SC['ROIC']}{r})"
                 w[f"{SC['DEG']}{r}"] = (f"=IF(OR({SC['IC']}{r}<=0,{SC['ROIC']}{r}<={wt},"
                                         f"{SC['RR']}{r}>=1,{SC['RR']}{r}<0),1,0)")
-                w[f"{SC['TF']}{r}"] = (f"=IF({SC['DEG']}{r}=1,{SC['NOPAT']}{r},"
-                                       f"{yc(NY,2)}{r}*(1+{gtexp})*(1-$B${AR['终值税率']})"
-                                       f"*(1-{SC['RR']}{r}))")
-                w[f"{SC['TV']}{r}"] = (f"=IF({SC['DEG']}{r}=1,{SC['NOPAT']}{r}/{wt},"
-                                       f"{SC['TF']}{r}/({wt}-{gtexp}))")
-                w[f"{SC['PVTV']}{r}"] = (f"={SC['TV']}{r}/(1+{wexp})"
-                                         f"^({NY}-0.5*$B${AR['期中折现开关']})")
+                w[f"{SC['TF']}{r}"] = (f"={SC['NOPAT']}{r}*(1+{gtexp})"
+                                       f"*IF({SC['DEG']}{r}=1,1,1-{SC['RR']}{r})")
+                w[f"{SC['TV']}{r}"] = f"={SC['TF']}{r}/({wt}-IF({SC['DEG']}{r}=1,0,{gtexp}))"
+                w[f"{SC['PVTV']}{r}"] = f"={SC['TV']}{r}*{DS}!${CL(1+NY)}${DF}"
                 w[f"{SC['EV0']}{r}"] = f"={SC['PV']}{r}+{SC['PVTV']}{r}"
-                # 期间现金流不在这里扣，锚点「净负债」也没减它，两边抵消
-                w[f"{SC['EV']}{r}"] = f"={SC['EV0']}{r}*(1+{wexp})^$B${AR['滚动年数']}"
+                w[f"{SC['EV']}{r}"] = (f"={SC['EV0']}{r}*(1+{wexp})^$B${AR['滚动年数']}"
+                                       f"-{yc(1,10)}{r}*$B${AR['年末到季报日年数']}"
+                                       f"*(1+{wexp})^($B${AR['滚动年数']}-$B${AR['年末到季报日年数']}/2)")
                 w[f"{SC['GX']}{r}"] = (f"={SC['EV']}{r}-$B${AR['净负债']}+$B${AR['非经营资产']}"
                                        f"+$B${AR['募资净额现值']}")
                 w[f"{SC['MI']}{r}"] = (f"=IF($B${AR['少数股东方式']}=1,$B${AR['账面少数股东权益']},"
@@ -1600,7 +1668,7 @@ def _engine(wb, cal, D_):
     GS = [round(gt - 0.015 + 0.0075 * i, 4) for i in range(5)]
     DG = [-0.06, -0.03, 0.0, 0.03, 0.06]
     DM = [-0.04, -0.02, 0.0, 0.02, 0.04]
-    DW = [-0.02, -0.01, 0.0, 0.01, 0.02]
+    DW = list(WACC_OFFS)
     block("模块 A：营收增速平移 × 永续增长率 g", DG, GS, "营收增速 Δ", "永续 g",
           "g_gterm", "Δ 施加在每一年的生效增速上；中心格 Δ=0 且 g=生效值，必然复现基准每股价值")
     block("模块 B：毛利率平移 × 永续增长率 g", DM, GS, "毛利率 Δ", "永续 g",

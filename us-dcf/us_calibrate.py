@@ -12,7 +12,9 @@ FINC6021 方法在本层的落点：
 from __future__ import annotations
 import datetime as dt
 import numpy as np, pandas as pd
+import equity_method
 import input_checks
+import opening
 import us_data as D
 import us_rates as R_
 import valuation_lib as VL
@@ -327,9 +329,11 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
 
     q = quote if quote is not None else D.quote(meta["ticker"])
     sh_dei = shares if shares is not None else D.shares_outstanding(meta["cik"])
-    shares = sh_dei if np.isfinite(sh_dei) else q.get("shares", np.nan)
-    if not np.isfinite(shares):
+    cover = sh_dei if np.isfinite(sh_dei) else q.get("shares", np.nan)
+    if not np.isfinite(cover):
         raise D.DataError("取不到在外股数（dei 与行情源均无），无法折算每股价值。")
+    sh = opening.share_count(g, cover)
+    shares = sh["shares"]
     mktcap = q["price"] * shares
 
     rf_in = R_.riskfree(as_of, rf)
@@ -369,15 +373,8 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
         resid_hist.append((_safe(inc, "经营利润", e) - (gp - rdv - sgv)) / rev[e] if rev[e] else np.nan)
     resid = _mean(resid_hist)
 
-    tax_hist = []
-    for e in ends:
-        pt = _safe(inc, "税前利润", e, np.nan)
-        if not np.isfinite(pt) or pt == 0:
-            pt = _safe(inc, "经营利润", e) - _safe(inc, "利息支出", e)
-        tx = _safe(inc, "所得税", e, np.nan)
-        if np.isfinite(pt) and pt > 0 and np.isfinite(tx):
-            tax_hist.append(tx / pt)
-    taxr = float(np.clip(_mean(tax_hist, .21), .05, .35))
+    taxr, tax_note = opening.tax_rate(opening.tax_history(inc, D.series(g, [equity_method.INCOME])),
+                                      opening.ytd_tax(g, last))
 
     ni_all = [_safe(inc, "净利润", e) for e in ends]
     nci = [_safe(inc, "少数股东损益", e) for e in ends]
@@ -392,11 +389,11 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
             if b and np.isfinite(v):
                 out.append(v / b * mult)
         return out
-    dso = _mean(days("应收账款", "营业收入"), 45)
-    dio = _mean(days("存货", "营业成本"), 40)
-    dpo = _mean(days("应付账款", "营业成本"), 60)
-    ocap = _mean(R("其他流动资产", bal), .03)
-    oclp = _mean(R("其他流动负债", bal), .10)
+    # 第 5 年起的目标；第 1–5 年从基期实际值线性走过来。没有这个科目就是 0（此前填 45／40／60 天）
+    have = lambda col, base: opening.wc_target(days(col, base))
+    dso, dio, dpo = have("应收账款", "营业收入"), have("存货", "营业成本"), have("应付账款", "营业成本")
+    ocap, oclp = opening.wc_target(R("其他流动资产", bal)), opening.wc_target(R("其他流动负债", bal))
+    ppe_rev = _mean(R("固定资产净额", bal), .0)
 
     # ---------- 折旧 / 摊销 / 资本开支 / SBC ----------
     # 折旧率的分母用【期初】固定资产净额；分子用纯 PP&E 折旧（us_data 已把
@@ -468,6 +465,8 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
     # 利息没取到时不当 0（隐含利率会变成 0%），给 nan 让债务成本退到合成评级
     kd_implied = VL.implied_cost_of_debt(_safe(inc, "利息支出", last, np.nan), o["std"] + o["cur"], o["ltd"])
 
+    irate = kd_implied if np.isfinite(kd_implied) else kdinfo["kd"]
+
     # ---------- FINC6021：可持续增长率交叉校验 ----------
     eqs = [_safe(bal, "归母权益", e) for e in ends]
     roe = (ni_all[-1] - nci[-1]) / np.mean(eqs[-2:]) if np.mean(eqs[-2:]) else np.nan
@@ -478,7 +477,10 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
     fc_last = _safe(inc, "研发费用", last) + (sga_hist[-1] if np.isfinite(sga_hist[-1]) else 0) * rev[last]
     dol = VL.dol(fc_last, _safe(inc, "经营利润", last), taxr, _safe(cfs, "折旧摊销合计", last))
 
-    paid, paid_note = D.paid_since(g, last)
+    # ---------- 权益桥：最近一期季报 ----------
+    uplift = float((st.get("equity_method") or {}).get("uplift") or 0.0)
+    bridge = opening.bridge(g, last, dict(cash=o["cash"] + o["sti"], sti=o["sti"], debt=debt, mi=o["mi"], mezz=o["mezz"],
+                                          nonop=nonop_assets(o, st), uplift=uplift))
     # ---------- 估值基准日滚动（非 12-31 财年在这里体现）----------
     today = as_of or dt.date.today()
     fy_end = dt.date(int(last[:4]), int(last[5:7]), int(last[8:10]))
@@ -489,7 +491,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
     proj_year = int(last[:4])
     return dict(
         meta=dict(ticker=meta["ticker"], name=meta["name"], cik=meta["cik"],
-                  sic=meta["sic"], sic_desc=meta["sic_desc"], fye=meta["fye"],
+                  sic=meta["sic"], sic_desc=meta["sic_desc"], fye=meta["fye"], share_count=sh,
                   price=q["price"], shares=round(shares, 4), mktcap=round(mktcap, 1),
                   quote_source=q["source"], asof=today.isoformat(), rf=rf, rf_date=rf_in["date"],
                   rate_inputs=_rate_inputs(rf_in, kdinfo["spread_input"], erp_i, geo),
@@ -501,12 +503,12 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
         stmts=dict(income=inc, balance=bal, cashflow=cfs, shares=shr),
         open=o,
         gen=dict(rd=round(rd, 5), sga=round(sga, 5), other_op=round(resid, 5),
-                 tax=round(taxr, 4), mi_share=round(mi_share, 5),
+                 tax=round(taxr, 4), tax_note=tax_note, ppe_rev=round(ppe_rev, 5), mi_share=round(mi_share, 5),
                  dso=round(dso, 1), dio=round(dio, 1), dpo=round(dpo, 1),
                  ocap=round(ocap, 5), oclp=round(oclp, 5),
                  deprate=round(deprate, 4), amort=round(amort, 5),
                  sbc=round(sbc, 5), payout=round(payout, 4),
-                 irate=round(kd_implied, 5) if np.isfinite(kd_implied) else round(kdinfo["kd"], 5),
+                 irate=round(irate, 5),
                  cash_yield=round(min(rf, 0.045), 4),
                  mincash=round(max(o["cash"] * 0.5, float(rev[last]) * 0.03), 1),
                  sweep=round(float(rev[last]) * 0.05, 1)),
@@ -537,12 +539,12 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
                  # 州税可在联邦税前扣除，所以不是简单相加。用 21% 会让终值 NOPAT
                  # 高估 5.06%，而终值占 EV 约 67–75%。
                  g=g_term, t_term=.25, midyear=1, roll=roll,
-                 # 净负债从年末推算到评估日：减期间自由现金流、加税后利息与实际分红回购（2026-12-24）
-                 paid=paid, paid_note=paid_note,
-                 nonop=nonop_assets(o, st), nonop_note=nonop_note(st), mi_mode=2,
+                 # 净负债等余额直接取最近一期季报（2026-12-26；此前从年末推算）
+                 bridge=bridge, nonop=round(bridge["nonop"], 1), nonop_note=nonop_note(st), mi_mode=2,
                  rd_cap=1, rd_life=_life,
-                 # 终值 ROIC 默认收敛至 WACC + 溢价、终值 Beta 向 1（spec 2026-11-16，Damodaran / 麦肯锡 RONIC）
-                 roic_mode=2, beta_term=1.0),
+                 # 终值 ROIC 默认收敛至 WACC + 溢价（spec 2026-11-16，麦肯锡 RONIC）。终值 Beta 限在 0.8～1.2（Damodaran
+                 # 稳定增长期的范围）；此前一律取 1，低 Beta 的公司因此被压低、高 Beta 的被抬高
+                 roic_mode=2, beta_term=round(min(1.2, max(0.8, beta5)), 4)),
         rdcap=dict(**rdcap, rd_hist=[round(_rd_all[k], 1) for k in sorted(_rd_all)][-8:],
                    # 每个年报期按「截至该年的研发历史」资本化（比率页历史列用，终审 I1/C1）
                    by_period={k: {kk: VL.capitalize_rd([_rd_all[j] for j in sorted(_rd_all) if j <= k], _life)[kk]
@@ -569,7 +571,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
                  build_years=min(3, nyears), disc_years=0.0,
                  buyback_pct=round(buyback, 5)),
         _rho=round(_rho, 3), _rho_n=_rho_n,
-        input_problems=input_problems(g, st),
+        input_problems=input_problems(g, st) + input_checks.used_rate(irate),
         rev={e: float(rev[e]) for e in ends},
         # 各年营业成本：ir-agent 的 assume._base_margin_of 按年度从 rev / cogs 算基期毛利率
         cogs={e: float(_safe(inc, "营业成本", e)) for e in ends},

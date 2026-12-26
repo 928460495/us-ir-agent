@@ -12,6 +12,7 @@ VANISH_JUMP = 0.80                 # 其他非流动负债超出随资产增长�
 ZERO_DEBT_INTEREST = 0.003         # 有息负债为 0 时，利息占总资产达到此数就不合理
 ZERO_DEBT_MIN = 5.0                # …且利息至少五百万美元
 RATE_HI, RATE_LO = 0.18, 0.001     # 利息 ÷ 期初期末平均债务
+USED_RATE_HI = 0.20
 RATE_LO_MIN_DEBT = 0.02            # 债务占总资产达到此数才查低端
 REMAINDER_PP = 0.25                # 剩余季度与已公布季度的利润率之差
 REMAINDER_HIST_PP = 0.10           # …且超出本公司往年同一差值的范围
@@ -50,6 +51,12 @@ def check(by_end: dict[str, dict]) -> list[str]:
             out.append(f"利息支出 {interest:,.1f} 百万 ÷ 平均有息负债 {avg:,.0f} 百万，隐含利率 {interest / avg:.2%}，"
                        f"低于 {RATE_LO:.1%} —— 利息或债务的口径不对")
     return out
+
+
+def used_rate(rate: float) -> list[str]:
+    """模型真正用的有息负债利率。毛额利息取不到时会退到净额标签，上面的检查看不到它。"""
+    return ([f"模型用的有息负债利率为 {rate:.1%}，高于 {USED_RATE_HI:.0%} —— 有息负债多半取少了"]
+            if rate > USED_RATE_HI else [])
 
 
 def year1_remainder(*, fy_rev: float, fy_ebit: float, ytd_rev: float, ytd_ebit: float | None,

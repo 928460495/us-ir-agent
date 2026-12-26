@@ -1205,7 +1205,7 @@ def other_op_detail(g: dict, ends: list[str]) -> dict:
                 a, b = opt("销售费用", i), opt("管理费用", i)
                 sga = None if a is None or b is None or parts["销售及管理费用"][1].get(ref) else a + b
             v = [q["营业收入"][i], q["营业成本"][i], opt("研发费用", i), sga, q["经营利润"][i]]
-            out.append(None if None in v else dict(label=f"Q{i + 1}", rev=v[0], ebit=v[4],
+            out.append(None if None in v else dict(label=f"Q{i + 1}", rev=v[0], ebit=v[4], rd=v[2], sga=v[3],
                                                    cost=v[0] - v[1] - v[2] - v[3] - v[4]))
         return out
 
@@ -1233,6 +1233,8 @@ def other_op_detail(g: dict, ends: list[str]) -> dict:
             named.append(dict(name=name, hist=hist, ytd=ytd))
     return dict(n=n, rev=sum(x["rev"] for x in cur), cost=sum(x["cost"] for x in cur),
                 ebit=sum(x["ebit"] for x in cur), quarters=cur,
+                rd=sum(x["rd"] for x in cur), sga=sum(x["sga"] for x in cur),
+                capex=_ytd_fact(g, TAGS_CF["资本开支"], last) if n else None,
                 prev_quarters=[x for x in fiscal(ends[-2], last) if x] if len(ends) >= 2 else [],
                 named=named, rem_hist=rem)
 

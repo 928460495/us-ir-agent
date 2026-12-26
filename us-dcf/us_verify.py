@@ -17,6 +17,10 @@ from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter as CL
 
 TOL = 1e-6
+SBC_SW = "SBC 加回开关（0=费用化 1=加回）"
+# 首年锚定用的已公布季度实际数：路径键 → 行标签
+FIRST_YEAR = {"act_rev": "已公布季度营业收入合计", "rd": "已公布季度研发费用合计", "sga": "已公布季度销售及管理费用合计",
+              "oth": "已公布季度其他经营费用合计", "capex": "已公布季度资本开支合计"}
 
 
 def _rowmap(ws) -> dict:
@@ -177,6 +181,14 @@ def read_inputs(path: str, wb=None, k=None) -> dict:
     nh = sum(1 for h in hdr if str(h).endswith("A")); ny = len(hdr) - nh
     scen = int(g("选择情景"))
 
+    def opt(key, default=None):
+        """新旧工作簿都读：没有这一行时返回 `default`。"""
+        try:
+            return float(g(key))
+        except KeyError:
+            return default
+    ver = int(opt("算法版本", 1))              # 1 = 2026-12-26 以前的工作簿，按旧规则复算
+
     def path3(prefix, n):
         out = []
         for i in range(n):
@@ -203,9 +215,11 @@ def read_inputs(path: str, wb=None, k=None) -> dict:
            ["无风险利率 Rf（10Y UST）", "股权风险溢价 ERP", "Beta（5年对标普500回归+Blume）",
             "信用利差", "债务权重 D/(D+E)", "永续增长率 g", "终值所得税率 t_term",
             "期中折现开关（1=是 0=否）", "估值基准日滚动年数", "非经营资产（加回）",
-            "少数股东扣除方式（1=账面 2=价值）", "SBC 加回开关（0=费用化 1=加回）",
+            "少数股东扣除方式（1=账面 2=价值）",
             "研发资本化开关（1=开 0=关）", "研发摊销年限（年）",
             "终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）"]}
+    dcf[SBC_SW] = opt(SBC_SW, 0.0)                # 2026-12-26 起没有这个开关：SBC 是费用，不加回
+    dcf["股权成本人工调整"] = opt("股权成本人工调整", 0.0)
     # 终值 Beta（2026-11-16）：旧工作簿没有这一行时按明确期 Beta（等于没有收敛）
     try:
         dcf["终值 Beta（向 1 收敛）"] = float(g("终值 Beta（向 1 收敛）"))
@@ -217,6 +231,10 @@ def read_inputs(path: str, wb=None, k=None) -> dict:
         dcf["期间已付分红与回购"] = float(g("期间已付分红与回购（百万美元）"))
     except KeyError:
         dcf["期间已付分红与回购"] = None
+
+    if ver >= 2:
+        o.update({k: float(g(k)) for k in ("有限年限无形资产（可摊销部分）", "基期营业成本", "年末到季报日（年）", "桥：现金与短期投资",
+                                           "桥：有息负债", "桥：少数股东权益", "桥：夹层权益")})
 
     def steady(lbl):
         return float(_cell_value(wb, a, f"{'ABCD'[scen]}{_find(am, lbl)}"))
@@ -234,9 +252,12 @@ def read_inputs(path: str, wb=None, k=None) -> dict:
         nj = ny
     judged = dict(growth=path3("营收增速", nj), gm=path3("毛利率", nj),
                   rd=path3("研发费用 / 营收", nj), sga=path3("销售及管理费用 / 营收", nj),
-                  capex=path3("资本开支 / 营收", nj), sbc=path3("SBC / 营收", nj))
+                  capex=path3("资本开支 / 营收", nj), sbc=path3("SBC / 营收", nj),
+                  tax=path3("有效税率", nj) if ver >= 2 else [gen["有效所得税率"]] * nj)
     st = dict(gm=steady("稳态毛利率"), rd=steady("稳态 研发费用 / 营收"),
               sga=steady("稳态 销售及管理费用 / 营收")) if nj < ny else {}
+    if ver >= 2 and nj < ny:
+        st["capex"] = steady("稳态 资本开支 / 营收")
     # 其他经营费用（2026-12-23 起逐年判断）：旧工作簿只有一个「其他经营损益 / 营收」（收益为正），各年同值
     try:
         judged["oth"] = path3("其他经营费用 / 营收", nj)
@@ -290,12 +311,11 @@ def read_inputs(path: str, wb=None, k=None) -> dict:
             it = dict(sw=sw, k=q["k"], rev=sum(cur_r), cogs=sum(cur_c),
                       fy_rev=q["fy_rev"], fy_cogs=fy_cogs,
                       cogs_mode=calc if mode is None else mode, cogs_mode_calc=calc)
-            try:
-                it["oth_cost"] = float(g("已公布季度其他经营费用合计"))
-                it["oth_rev"] = float(g("已公布季度营业收入合计"))
-            except KeyError:
-                pass
-    inp = dict(hdr=hdr, nh=nh, ny=ny, nj=nj, o=o, gen=gen, dcf=dcf, fin=fin, dg=dg, dm=dm, it=it,
+            for k, lbl in FIRST_YEAR.items():
+                v = opt(lbl)
+                if v is not None:
+                    it[k] = v
+    inp = dict(ver=ver, hdr=hdr, nh=nh, ny=ny, nj=nj, o=o, gen=gen, dcf=dcf, fin=fin, dg=dg, dm=dm, it=it,
                judged=judged, steady=st)
     # 生效路径（展示与兼容旧调用方用）。重算一律经 expand_paths —— 改永续 g 时过渡期跟着变
     inp.update(expand_paths(inp))
@@ -305,18 +325,51 @@ def read_inputs(path: str, wb=None, k=None) -> dict:
     return inp
 
 
-def first_year_other(it: dict | None, judged: float) -> float:
-    """首年其他经营费用率：已公布季度用实际，其余季度用判断值。没有锚定或没有季度明细时就是判断值。"""
-    if not (it and it["sw"] == 1 and it.get("fy_rev") and "oth_cost" in it):
+def first_year(it: dict | None, key: str, judged: float) -> float:
+    """首年的比率：已公布季度用实际，其余季度用判断值。没有锚定或没有该项季度实际时就是判断值。"""
+    if not (it and it["sw"] == 1 and it.get("fy_rev") and key in it and "act_rev" in it):
         return judged
-    return (it["oth_cost"] + judged * (it["fy_rev"] - it["oth_rev"])) / it["fy_rev"]
+    return (it[key] + judged * (it["fy_rev"] - it["act_rev"])) / it["fy_rev"]
+
+
+def live_paths(inp: dict) -> dict:
+    """逐年真正生效的路径：`expand_paths` 加上首年锚定。"""
+    full = expand_paths(inp); it = inp.get("it")
+    if it and it["sw"] == 1 and it.get("fy_rev"):
+        # 锚定：首年生效增速/毛利率由已披露季度按年初至今同比外推（与「1_Assumptions」生效值列一致）
+        full["growth"] = [it["fy_rev"] / inp["o"]["基期营业收入"] - 1] + list(full["growth"][1:])
+        full["gm"] = [1 - it["fy_cogs"] / it["fy_rev"]] + list(full["gm"][1:])
+        for k in ("rd", "sga", "oth", "capex"):
+            full[k] = [first_year(it, k, full[k][0])] + list(full[k][1:])
+    return full
+
+
+def weights(inp: dict) -> list[float]:
+    """过渡权重：判断期为 0，之后线性升到末年的 1。旧工作簿没有税率与折现率的过渡，恒为 0。"""
+    ny = int(inp["ny"]); nj = int(inp.get("nj") or ny)
+    if inp.get("ver", 1) < 2:
+        return [0.0] * ny
+    return [max(0, t - nj) / (ny - nj) if ny > nj else 0.0 for t in range(1, ny + 1)]
+
+
+def wc_ratio(inp: dict, key: str, year: int) -> float:
+    """第 `year` 年的周转天数或占比：从基期实际值起，五年线性走到目标值（旧工作簿直接用目标值）。"""
+    goal = inp["gen"][key]
+    if inp.get("ver", 1) < 2 or year >= 5:
+        return goal
+    o = inp["o"]
+    num, den, k = {"应收周转天数 DSO": ("应收账款", "基期营业收入", 365), "存货周转天数 DIO": ("存货", "基期营业成本", 365),
+                   "应付周转天数 DPO": ("应付账款", "基期营业成本", 365), "其他流动资产 / 营收": ("其他流动资产", "基期营业收入", 1),
+                   "其他流动负债 / 营收": ("其他流动负债", "基期营业收入", 1)}[key]
+    now = o[num] / o[den] * k if o[den] else 0.0
+    return now + (goal - now) * year / 5
 
 
 def expand_paths(inp: dict) -> dict:
     """判断的第 1–nj 年 → 全部 ny 年的生效路径（spec 2026-11-16）。
 
     过渡期（nj+1 … ny）：营收增速线性回落到永续增长率 g；毛利率、研发与销售管理费用率线性收敛到稳态值；
-    资本开支率、SBC 率沿用第 nj 年。第 ny 年恰为目标。规则与工作簿过渡期公式同一条，但这里**不读**那些
+    资本开支率收敛到稳态值、税率收敛到终值税率（旧工作簿这两项沿用第 nj 年）；SBC 率沿用第 nj 年。第 ny 年恰为目标。规则与工作簿过渡期公式同一条，但这里**不读**那些
     公式 —— 验算器独立展开，才验得出公式写错。Δ（敏感性平移）加在每一年的生效值上，与工作簿生效列一致。
     """
     src = inp.get("judged") or inp
@@ -335,12 +388,27 @@ def expand_paths(inp: dict) -> dict:
                 gm=[x + dm for x in fade(src["gm"], st.get("gm"))],
                 rd=fade(src["rd"], st.get("rd")), sga=fade(src["sga"], st.get("sga")),
                 oth=fade(src["oth"], st.get("oth")),
-                capex=fade(src["capex"], None), sbc=fade(src["sbc"], None))
+                capex=fade(src["capex"], st.get("capex")), sbc=fade(src["sbc"], None),
+                tax=fade(src.get("tax") or [inp["gen"]["有效所得税率"]] * nj,
+                         inp["dcf"]["终值所得税率 t_term"] if inp.get("ver", 1) >= 2 else None))
+
+
+def rates(inp: dict, beta=None, dtax=0.0) -> tuple:
+    """(Ke, Kd, 明确期 WACC, 终值 WACC)。`beta`、`dtax`：蒙特卡洛逐路径的 Beta 与税率偏移，可以是数组。"""
+    D, t = inp["dcf"], inp["gen"]["有效所得税率"] + dtax
+    rf, erp, wd = D["无风险利率 Rf（10Y UST）"], D["股权风险溢价 ERP"], D["债务权重 D/(D+E)"]
+    adj = D.get("股权成本人工调整", 0.0)
+    ke = rf + (D["Beta（5年对标普500回归+Blume）"] if beta is None else beta) * erp + adj
+    kd = rf + D["信用利差"]
+    # 终值 WACC：终值 Beta；债务税盾用终值税率（旧工作簿用明确期税率）
+    tt = D["终值所得税率 t_term"] if inp.get("ver", 1) >= 2 else t
+    return (ke, kd, (1 - wd) * ke + wd * kd * (1 - t),
+            (1 - wd) * (rf + D["终值 Beta（向 1 收敛）"] * erp + adj) + wd * kd * (1 - tt))
 
 
 def recompute(inp: dict):
     src, G, D, F = inp["o"], inp["gen"], inp["dcf"], inp["fin"]
-    ny = inp["ny"]; t = G["有效所得税率"]
+    ny = inp["ny"]; v2 = inp.get("ver", 1) >= 2
     o = dict(cash=src["现金及等价物"], sti=src["短期投资"], ar=src["应收账款"],
              inv=src["存货"], oca=src["其他流动资产"], ppe=src["固定资产净额"],
              lti=src["长期投资"], gwi=src["商誉与无形资产"], onca=src["其他非流动资产"],
@@ -349,18 +417,12 @@ def recompute(inp: dict):
              mi=src["少数股东权益"], eq=src["归母权益"], sh=src["摊薄股数（百万股）"], mz=src["夹层权益"],
              rda=src["期初研发资本（Damodaran）"])
     rev = src["基期营业收入"]; rows = []
-    full = expand_paths(inp)
-    growth = list(full["growth"]); gmp = list(full["gm"])
-    IT = inp.get("it")
-    if IT and IT["sw"] == 1 and IT.get("fy_rev"):
-        # 锚定：首年生效增速/毛利率由已披露季度按年初至今同比外推（与「1_Assumptions」生效值列一致）
-        fy_rev, fy_cogs = IT["fy_rev"], IT["fy_cogs"]
-        growth[0] = fy_rev / src["基期营业收入"] - 1
-        gmp[0] = 1 - fy_cogs / fy_rev
-    oth = [first_year_other(IT, full["oth"][0])] + list(full["oth"][1:])
+    full = live_paths(inp)
+    growth, gmp, oth = full["growth"], full["gm"], full["oth"]
+    keep = src["商誉与无形资产"] - src["有限年限无形资产（可摊销部分）"] if v2 else None      # 商誉等不摊销的部分
     for i in range(ny):
         rev = rev * (1 + growth[i]); cogs = rev * (1 - gmp[i])
-        gp = rev - cogs
+        gp = rev - cogs; t = full["tax"][i]
         rd = rev * full["rd"][i]; sga = rev * full["sga"][i]
         oo = -rev * oth[i]
         ebit = gp - rd - sga + oo
@@ -370,13 +432,15 @@ def recompute(inp: dict):
         tax = pbt * t; ni = pbt - tax
         mi = ni * G["少数股东损益占比"]; nip = ni - mi
         sbc = rev * full["sbc"][i]
-        ar = rev * G["应收周转天数 DSO"] / 365
-        iv = cogs * G["存货周转天数 DIO"] / 365
-        oca = rev * G["其他流动资产 / 营收"]
-        ap = cogs * G["应付周转天数 DPO"] / 365
-        ocl = rev * G["其他流动负债 / 营收"]
+        ar = rev * wc_ratio(inp, "应收周转天数 DSO", i + 1) / 365
+        iv = cogs * wc_ratio(inp, "存货周转天数 DIO", i + 1) / 365
+        oca = rev * wc_ratio(inp, "其他流动资产 / 营收", i + 1)
+        ap = cogs * wc_ratio(inp, "应付周转天数 DPO", i + 1) / 365
+        ocl = rev * wc_ratio(inp, "其他流动负债 / 营收", i + 1)
         dep = o["ppe"] * G["折旧率（占期初固定资产净额）"]
         amt = rev * G["无形摊销 / 营收"]
+        if v2:
+            amt = min(amt, max(0.0, o["gwi"] - keep))
         fcx = (F["募资投向 — 资本开支"] / 3
                if F["募资投向 — 资本开支"] > 0
                and F["增发到账年份序号（1=首个预测年）"] <= i + 1 <= F["增发到账年份序号（1=首个预测年）"] + 2
@@ -396,7 +460,7 @@ def recompute(inp: dict):
                                           if pre > mc + sw and o["std"] > 0 else 0.0)
         cash = pre + rv; std = o["std"] + rv
         bb_sh = -bb / F["回购均价（美元/股）"]
-        sbc_sh = sbc / F["回购均价（美元/股）"] if D["SBC 加回开关（0=费用化 1=加回）"] == 1 else 0.0
+        sbc_sh = sbc / F["回购均价（美元/股）"] if v2 or D[SBC_SW] == 1 else 0.0
         iss_sh = F["增发股数（百万股）"] if F["增发到账年份序号（1=首个预测年）"] == i + 1 else 0.0
         sh = o["sh"] - bb_sh + sbc_sh + iss_sh
         eq = o["eq"] + nip + div + bb + iss + sbc
@@ -407,7 +471,7 @@ def recompute(inp: dict):
         rd_am = o["rda"] / D["研发摊销年限（年）"] if D["研发摊销年限（年）"] else 0.0
         rda = o["rda"] + rd - rd_am
         fcff = (ebit * (1 - t) + dep + amt
-                + (sbc if D["SBC 加回开关（0=费用化 1=加回）"] == 1 else 0.0)
+                + (sbc if D[SBC_SW] == 1 else 0.0)
                 + capex + dwc)
         rows.append(dict(rev=rev, cogs=cogs, gp=gp, ebit=ebit, pbt=pbt, tax=tax, ni=ni,
                          mi=mi, nip=nip, sbc=sbc, eps=nip / sh, sh=sh, ar=ar, inv=iv,
@@ -418,13 +482,7 @@ def recompute(inp: dict):
                          rda=rda, rd_am=rd_am, rd=rd, onca=o["onca"], oncl=o["oncl"]))
         o.update(cash=cash, ar=ar, inv=iv, oca=oca, ppe=ppe, gwi=gwi, std=std,
                  ap=ap, ocl=ocl, eq=eq, mi=mie, sh=sh, rda=rda)
-    ke = D["无风险利率 Rf（10Y UST）"] + D["Beta（5年对标普500回归+Blume）"] * D["股权风险溢价 ERP"]
-    kd = D["无风险利率 Rf（10Y UST）"] + D["信用利差"]
-    w = (1 - D["债务权重 D/(D+E)"]) * ke + D["债务权重 D/(D+E)"] * kd * (1 - t)
-    # 终值 WACC：终值 Beta 向 1（只用于终值的分母与 ROIC 收敛基准；折现到今天仍用 w）
-    w_t = ((1 - D["债务权重 D/(D+E)"]) * (D["无风险利率 Rf（10Y UST）"]
-                                     + D["终值 Beta（向 1 收敛）"] * D["股权风险溢价 ERP"])
-           + D["债务权重 D/(D+E)"] * kd * (1 - t))
+    ke, kd, w, w_t = rates(inp)
     gt = D["永续增长率 g"]; tt = D["终值所得税率 t_term"]; my = D["期中折现开关（1=是 0=否）"]
     last = rows[-1]
     # 投入资本：营运资本 + 固定资产 + 商誉无形 + 其他非流动资产 − 其他非流动负债。
@@ -440,32 +498,46 @@ def recompute(inp: dict):
             if D["终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）"] == 2 else roic_calc)
     rr = gt / roic if roic else float("inf")
     degrade = (ic <= 0) or (roic <= w_t) or (rr >= 1) or (rr < 0) or not np.isfinite(rr)
-    tf = nopat if degrade else last["ebit"] * (1 + gt) * (1 - tt) * (1 - rr)
-    tv = nopat / w_t if degrade else tf / (w_t - gt)
-    pv = sum(rows[i]["fcff"] / (1 + w) ** (i + 1 - 0.5 * my) for i in range(ny))
-    pvtv = tv / (1 + w) ** (ny - 0.5 * my)
+    tf = nopat * ((1 + gt) if v2 else 1) if degrade else last["ebit"] * (1 + gt) * (1 - tt) * (1 - rr)
+    tv = tf / w_t if degrade else tf / (w_t - gt)
+    # 折现因子逐年连乘；期中折现时当年现金流只折半年（各年同率时等于 (1+w)^-(t-0.5)）
+    df, cum = [], 1.0
+    for x in weights(inp):
+        wy = w + (w_t - w) * x
+        cum *= 1 + wy
+        df.append((1 + wy) ** (0.5 * my) / cum)
+    pv = sum(r["fcff"] * d for r, d in zip(rows, df))
+    pvtv = tv * df[-1]
     ev0 = pv + pvtv
     rl = D["估值基准日滚动年数"]
-    real = rows[0]["fcff"] * rl * (1 + w) ** (rl / 2)       # 期间已实现 FCFF：从 EV 里出去，留在公司的现金里
-    ev = ev0 * (1 + w) ** rl - real
     nd0 = (src["短期借款"] + src["一年内到期债务"] + src["长期债务"]
           - src["现金及等价物"] - src["短期投资"])
-    # 评估日净负债 = 年末净负债 − 期间 FCFF + 期间税后利息 + 实际付出的分红回购（只有付出去的钱才离开公司）
-    carry = (rows[0]["ie"] - rows[0]["ii"]) * (1 - t) * rl
-    paid = D["期间已付分红与回购"]
-    nd = nd0 if paid is None else nd0 - real + carry + paid
+    mi_bk, mz = src["少数股东权益"], src["夹层权益"]
+    if v2:
+        # 余额取最近一期季报：企业价值里只扣年末到季报日已收到的现金流
+        q = src["年末到季报日（年）"]
+        ev = ev0 * (1 + w) ** rl - rows[0]["fcff"] * q * (1 + w) ** (rl - q / 2)
+        nd = src["桥：有息负债"] - src["桥：现金与短期投资"]
+        mi_bk, mz = src["桥：少数股东权益"], src["桥：夹层权益"]
+    else:
+        real = rows[0]["fcff"] * rl * (1 + w) ** (rl / 2)       # 期间已实现 FCFF：从 EV 里出去，留在公司的现金里
+        ev = ev0 * (1 + w) ** rl - real
+        # 评估日净负债 = 年末净负债 − 期间 FCFF + 期间税后利息 + 实际付出的分红回购（只有付出去的钱才离开公司）
+        carry = (rows[0]["ie"] - rows[0]["ii"]) * (1 - full["tax"][0]) * rl
+        paid = D["期间已付分红与回购"]
+        nd = nd0 if paid is None else nd0 - real + carry + paid
     fin_pv = (F["增发股数（百万股）"] * F["增发价（美元/股）"] * (1 - F["增发费用率"])) \
         / (1 + w) ** F["桥接折现年数"]
     gx = ev - nd + D["非经营资产（加回）"] + fin_pv
-    mi_ded = (src["少数股东权益"] if D["少数股东扣除方式（1=账面 2=价值）"] == 1
+    mi_ded = (mi_bk if D["少数股东扣除方式（1=账面 2=价值）"] == 1
               else gx * G["少数股东损益占比"])
-    eqv = gx - mi_ded - src["夹层权益"]       # 夹层权益（可赎回少数股东权益）按账面扣除
+    eqv = gx - mi_ded - mz       # 夹层权益（可赎回少数股东权益）按账面扣除
     sh0 = src["摊薄股数（百万股）"] + F["增发股数（百万股）"]
     return rows, dict(ke=ke, kd=kd, wacc=w, wacc_term=w_t, ic=ic, ic_rep=ic_rep, roic_calc=roic_calc, nopat_adj=nopat_adj,
                       roic=roic, rr=rr, nopat=nopat,
                       roic_mode=D["终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）"],
                       degrade=1.0 if degrade else 0.0, tf=tf, tv=tv, pv=pv, pvtv=pvtv,
-                      ev0=ev0, ev=ev, nd=nd, nd0=nd0, fin_pv=fin_pv, gx=gx, mi=mi_ded, mz=src["夹层权益"], eq=eqv,
+                      ev0=ev0, ev=ev, nd=nd, nd0=nd0, fin_pv=fin_pv, gx=gx, mi=mi_ded, mz=mz, eq=eqv,
                       ps=eqv / sh0, sh=sh0, tw=pvtv / ev0)
 
 

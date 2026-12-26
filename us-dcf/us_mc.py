@@ -94,27 +94,23 @@ def simulate(inp: dict, P: dict) -> dict:
     FCFF 与现金余额、循环贷、股数全都无关，那些环节不进入模拟。
 
     SBC 不单列为随机变量：默认（Damodaran）口径下它已经含在报告的 R&D/SG&A 里，
-    也就是已经含在 EBIT 里 —— 再抽一次等于重复计价。只有把「SBC 加回开关」
+    也就是已经含在 EBIT 里 —— 再抽一次等于重复计价。旧工作簿把「SBC 加回开关」
     打到 1 时它才独立影响 FCFF，那时它由营收路径带动，仍不需要独立分布。"""
     o = inp["o"]; G = inp["gen"]; D = inp["dcf"]; F = inp["fin"]; ny = inp["ny"]
     n = int(P["n_paths"]); rng = np.random.default_rng(int(P["seed"]))
 
     import us_verify as V
     # 生效路径与 us_verify.recompute 同一来源（判断期 + 过渡期向稳态收敛，2026-11-16）
-    full = V.expand_paths(inp)
+    full = V.live_paths(inp)
     g_live = np.array(full["growth"], dtype=float)
     m_live = np.array(full["gm"], dtype=float)
     cx_live = np.array(full["capex"], dtype=float)
     sb_live = np.array(full["sbc"], dtype=float)
     rd_live = np.array(full["rd"], dtype=float)
     sg_live = np.array(full["sga"], dtype=float)
-    # 首年锚定（与 us_verify.recompute、ashare_mc 一致）：已公布季度实际 + 机械外推，不是判断，
-    # 不加随机扰动。此前 us_mc 完全没处理锚定，关掉随机后复现不出确定性模型。
+    # 首年锚定（live_paths 已换成实际值）：已公布季度实际 + 机械外推，不是判断，不加随机扰动
     IT = inp.get("it")
     anchored = bool(IT and IT["sw"] == 1 and IT.get("fy_rev"))
-    if anchored:
-        g_live[0] = IT["fy_rev"] / o["基期营业收入"] - 1
-        m_live[0] = 1 - IT["fy_cogs"] / IT["fy_rev"]
 
     # 相关抽样：Cholesky 注入 ρ（增速平移 与 毛利率平移）
     rho = float(np.clip(P["rho"], -0.999, 0.999))
@@ -129,13 +125,9 @@ def simulate(inp: dict, P: dict) -> dict:
     tax, rej_t = _rejection(rng, G["有效所得税率"], P["sd_tax"], P["lo_tax"], P["hi_tax"], n)
     dcx, rej_c = _rejection(rng, 0.0, P["sd_cx"], P["lo_cx"], P["hi_cx"], n)
 
-    ke = D["无风险利率 Rf（10Y UST）"] + beta * D["股权风险溢价 ERP"]
-    kd = D["无风险利率 Rf（10Y UST）"] + D["信用利差"]
-    wd = D["债务权重 D/(D+E)"]
-    W = (1 - wd) * ke + wd * kd * (1 - tax)
-    # 终值 WACC：终值 Beta 向 1（不随机），与 recompute 同式
-    WT = ((1 - wd) * (D["无风险利率 Rf（10Y UST）"] + D["终值 Beta（向 1 收敛）"] * D["股权风险溢价 ERP"])
-          + wd * kd * (1 - tax))
+    _ke, _kd, W, WT = V.rates(inp, beta, tax - G["有效所得税率"])
+    v2, X = inp.get("ver", 1) >= 2, V.weights(inp)
+    keep = o["商誉与无形资产"] - o["有限年限无形资产（可摊销部分）"] if v2 else None
     gt = np.clip(rng.normal(D["永续增长率 g"], P["sd_gt"], n), P["lo_gt"], None)
     gt_raw = gt.copy()
     gt = np.minimum(gt, WT - P["gap_gt"])
@@ -144,9 +136,9 @@ def simulate(inp: dict, P: dict) -> dict:
     rej_detail = dict(增速与毛利率=rej_gm, Beta=rej_b, 有效税率=rej_t,
                       资本开支=rej_c, 永续g=rej_g)
 
-    oth = [V.first_year_other(IT, full["oth"][0])] + list(full["oth"][1:])
+    oth = full["oth"]
     life = D["研发摊销年限（年）"] or 1
-    sbc_on = 1.0 if D["SBC 加回开关（0=费用化 1=加回）"] == 1 else 0.0
+    sbc_on = 1.0 if D[V.SBC_SW] == 1 else 0.0
 
     rev = np.full(n, o["基期营业收入"])
     ppe = np.full(n, o["固定资产净额"])
@@ -155,7 +147,7 @@ def simulate(inp: dict, P: dict) -> dict:
     nwc_prev = np.full(n, o["应收账款"] + o["存货"] + o["其他流动资产"]
                        - o["应付账款"] - o["其他流动负债"])
     MY = D["期中折现开关（1=是 0=否）"]
-    pv = np.zeros(n); fcff1 = None; ebit = None; nwc = nwc_prev
+    pv = np.zeros(n); cum = np.ones(n); fcff1 = None; ebit = None; nwc = nwc_prev
     yr0 = F["增发到账年份序号（1=首个预测年）"]
     for t in range(ny):
         if anchored and t == 0:
@@ -167,6 +159,9 @@ def simulate(inp: dict, P: dict) -> dict:
         ebit = rev - cogs - rev * (rd_live[t] + sg_live[t] + oth[t])
         dep = ppe * G["折旧率（占期初固定资产净额）"]
         amt = rev * G["无形摊销 / 营收"]
+        if v2:
+            amt = np.minimum(amt, np.maximum(0.0, gwi - keep))
+        ty = full["tax"][t] + (tax - G["有效所得税率"]) * (1 - X[t])
         fcx = (F["募资投向 — 资本开支"] / 3
                if F["募资投向 — 资本开支"] > 0 and yr0 <= t + 1 <= yr0 + 2 else 0.0)
         capex = rev * np.clip(cx_live[t] + dcx, 0.0, None) + fcx
@@ -174,15 +169,18 @@ def simulate(inp: dict, P: dict) -> dict:
         gwi = gwi - amt
         rdx = rev * rd_live[t]; rdam = rda / life
         rda = rda + rdx - rdam
-        nwc = (rev * G["应收周转天数 DSO"] / 365 + cogs * G["存货周转天数 DIO"] / 365
-               + rev * G["其他流动资产 / 营收"] - cogs * G["应付周转天数 DPO"] / 365
-               - rev * G["其他流动负债 / 营收"])
-        fcff = (ebit * (1 - tax) + dep + amt + sbc_on * rev * sb_live[t]
+        wc = lambda k: V.wc_ratio(inp, k, t + 1)                        # noqa: B023, E731
+        nwc = (rev * wc("应收周转天数 DSO") / 365 + cogs * wc("存货周转天数 DIO") / 365
+               + rev * wc("其他流动资产 / 营收") - cogs * wc("应付周转天数 DPO") / 365
+               - rev * wc("其他流动负债 / 营收"))
+        fcff = (ebit * (1 - ty) + dep + amt + sbc_on * rev * sb_live[t]
                 - capex - (nwc - nwc_prev))
         nwc_prev = nwc
         if t == 0:
             fcff1 = fcff.copy()
-        pv += fcff / (1 + W) ** (t + 1 - 0.5 * MY)
+        wy = W + (WT - W) * X[t]
+        cum = cum * (1 + wy); df = (1 + wy) ** (0.5 * MY) / cum
+        pv += fcff * df
 
     tt = D["终值所得税率 t_term"]
     ic = (nwc + ppe + gwi + o["其他非流动资产"] - o["其他非流动负债"]
@@ -199,25 +197,30 @@ def simulate(inp: dict, P: dict) -> dict:
     # 经济上正确的处理是降级为【无增长永续】TV = NOPAT / WACC。
     degrade = (ic <= 0) | (roic <= WT) | (rr >= 1) | (rr < 0) | ~np.isfinite(rr)
     tf_gordon = ebit * (1 + gt) * (1 - tt) * (1 - np.where(np.isfinite(rr), rr, 0.0))
-    tv = np.where(degrade, nopat_T / WT, tf_gordon / (WT - gt))
+    tv = np.where(degrade, nopat_T * ((1 + gt) if v2 else 1) / WT, tf_gordon / (WT - gt))
     neg_ebit = float((ebit <= 0).mean()); degraded = float(degrade.mean())
-    pvtv = tv / (1 + W) ** (ny - 0.5 * MY)
+    pvtv = tv * df
     ev0 = pv + pvtv
     rl = D["估值基准日滚动年数"]
-    real = fcff1 * rl * (1 + W) ** (rl / 2)
-    ev = ev0 * (1 + W) ** rl - real
-    nd = (o["短期借款"] + o["一年内到期债务"] + o["长期债务"]
-          - o["现金及等价物"] - o["短期投资"])
-    carry = ((o["短期借款"] + o["一年内到期债务"] + o["长期债务"]) * G["有息负债利率"]
-             - (o["现金及等价物"] + o["短期投资"]) * G["现金收益率"]) * (1 - tax) * rl
-    paid = D["期间已付分红与回购"]
-    nd = nd if paid is None else nd - real + carry + paid      # 与 verify.recompute 同式：年末净负债推算到评估日
+    mi_bk, mz = o["少数股东权益"], o["夹层权益"]
+    if v2:                                            # 与 verify.recompute 同式：余额取最近一期季报
+        q = o["年末到季报日（年）"]
+        ev = ev0 * (1 + W) ** rl - fcff1 * q * (1 + W) ** (rl - q / 2)
+        nd = o["桥：有息负债"] - o["桥：现金与短期投资"]
+        mi_bk, mz = o["桥：少数股东权益"], o["桥：夹层权益"]
+    else:
+        real = fcff1 * rl * (1 + W) ** (rl / 2)
+        ev = ev0 * (1 + W) ** rl - real
+        debt, cash = o["短期借款"] + o["一年内到期债务"] + o["长期债务"], o["现金及等价物"] + o["短期投资"]
+        carry = (debt * G["有息负债利率"] - cash * G["现金收益率"]) * (1 - tax) * rl
+        paid = D["期间已付分红与回购"]
+        nd = debt - cash if paid is None else debt - cash - real + carry + paid
     fin_pv = (F["增发股数（百万股）"] * F["增发价（美元/股）"] * (1 - F["增发费用率"])) \
         / (1 + W) ** F["桥接折现年数"]
     gx = ev - nd + D["非经营资产（加回）"] + fin_pv
     mi = np.where(D["少数股东扣除方式（1=账面 2=价值）"] == 1,
-                  o["少数股东权益"], gx * G["少数股东损益占比"])
-    ps = (gx - mi - o["夹层权益"]) / (o["摊薄股数（百万股）"] + F["增发股数（百万股）"])
+                  mi_bk, gx * G["少数股东损益占比"])
+    ps = (gx - mi - mz) / (o["摊薄股数（百万股）"] + F["增发股数（百万股）"])
     return dict(ps=ps, ev=ev, roic=np.broadcast_to(roic, (n,)).copy(), wacc=W, gt=gt,
                 dg=dg, dm=dm, beta=beta, tax=tax, dcx=dcx,
                 clipped=clipped, rej_detail=rej_detail,
@@ -257,7 +260,9 @@ def _shifted(inp, P, key, shift):
     elif key=="sd_beta":inp2["dcf"]=dict(inp["dcf"]); inp2["dcf"]["Beta（5年对标普500回归+Blume）"]+=shift
     elif key=="sd_gt":  inp2["dcf"]=dict(inp["dcf"]); inp2["dcf"]["永续增长率 g"]+=shift
     elif key=="sd_cx":  J["capex"]=[x+shift for x in J["capex"]]
-    elif key=="sd_tax": inp2["gen"]=dict(inp["gen"]); inp2["gen"]["有效所得税率"]+=shift
+    elif key=="sd_tax":
+        inp2["gen"]=dict(inp["gen"]); inp2["gen"]["有效所得税率"]+=shift
+        if J.get("tax"): J["tax"]=[x+shift for x in J["tax"]]
     return float(simulate(inp2, P2)["ps"][0])
 
 
