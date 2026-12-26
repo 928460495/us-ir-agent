@@ -81,7 +81,8 @@ def test_回读核对费用率与稳态值():
 # ── 8 / 9 / 10 / 14 ──
 
 def test_整块没填的问题文字说第四步会停下():
-    text = "\n".join(l for l in US_TEXT.splitlines() if "费用率" not in l and "稳态" not in l and "ROIC" not in l)
+    gone = ("费用率", "稳态", "ROIC", "资本开支率", "有效税率")
+    text = "\n".join(l for l in US_TEXT.splitlines() if not any(w in l for w in gone))
     _, problems = OJ.check(assume.parse(text, 5, us=True))
     assert any("第④步会停下" in p for p in problems) and not any("将按校准值建模" in p for p in problems)
 
