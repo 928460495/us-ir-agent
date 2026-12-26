@@ -665,6 +665,15 @@ def verify(path: str, quiet: bool = False, *, like: str | None = None, over: dic
                                 ("1_Assumptions", _find(_rowmap(wb["1_Assumptions"]), "选择情景")),
                                 deep=int(wb["1_Assumptions"].cell(_find(_rowmap(wb["1_Assumptions"]), "选择情景"), 2).value or 2) == 2)
 
+    # 假设页最上面的结果与检查区：每一项按独立复算另算一遍
+    import checks_sheet
+
+    def raw(cell):
+        v = sol.get(f"'[{bn}]1_ASSUMPTIONS'!{cell}")
+        return None if v is None else checks_sheet.plain(v.value[0, 0])
+    f_, dv["checks"] = checks_sheet.verify(wb["1_Assumptions"], raw, rows, dv, inp, True)
+    fails += f_
+
     # 敏感性中心格：生效 WACC + 生效 g 必须复现基准每股价值
     base_ps = G("5_DCF", f"B{_find(dm, '每股内在价值')}")
     sr = _find(dm, "WACC \\ g")

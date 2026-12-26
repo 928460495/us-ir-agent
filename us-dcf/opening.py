@@ -192,3 +192,20 @@ def bridge(g: dict, last: str, annual: dict) -> dict:
     if half:
         out["note"] += f"；⚠ 有息负债 {out['debt']:,.0f}，不到年报 {annual['debt']:,.0f} 的一半，请核对是还清了还是没取到"
     return out
+
+
+# ---------- 采购承诺（只展示）----------
+_COMMIT = ("UnrecordedUnconditionalPurchaseObligationBalanceSheetAmount", "PurchaseObligation", "LongTermPurchaseCommitmentAmount")
+
+
+def commitments(g: dict, last: str) -> dict:
+    """已签、还没入账的采购承诺（百万美元），取最近一次披露；早于最近年报的不要。没披露给空。
+
+    各公司用的标签不同、范围也不同：同一天有几个数时取最大的，并写明日期。"""
+    xs = [(x["end"], x["val"] / 1e6) for t in _COMMIT for x in g.get(t, {}).get("units", {}).get("USD", [])
+          if not x.get("start") and x["end"] >= last and x["val"] > 0]
+    if not xs:
+        return {}
+    end = max(e for e, _ in xs)
+    v = max(v for e, v in xs if e == end)
+    return dict(amount=v, end=end, note=f"公司披露截至 {end} 的采购承诺 {v:,.0f} 百万美元")

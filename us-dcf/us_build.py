@@ -367,6 +367,8 @@ def build(cal: dict, path: str) -> dict:
     c = ws.cell(r, 2, VERSION); c.font = F_FX; c.number_format = "0"
     ws.cell(r, 6, "请勿修改：验算按它选择复算规则").font = Font(size=9, color=GREY)
     r += 2
+    import checks_sheet
+    CHK = r; r += checks_sheet.height(cal)          # 结果与检查区：先留行，5_DCF 建好后填（_dcf_sheet 末尾）
 
     # ---------- 稳态与终值 ----------
     # 过渡期公式与终值引用这一区。来源：ir-agent 第③步判断项（AI 填、审核者审、人签）；
@@ -562,6 +564,7 @@ def build(cal: dict, path: str) -> dict:
             c = ws.cell(r, 2, f"=({'+'.join(f'B{x}' for x in cur)})+{yoy}")
             c.font = Font(bold=True, size=10); c.number_format = NUM
             IT_ROWS[f"fy_{tag}"] = r; r += 1
+        IT_ROWS["pub"] = "(" + "+".join(f"'1_Assumptions'!B{x}" for x in P["cur_rev"]) + ")"
         OD = JU.get("other_op_detail") or {}
         if OD.get("n"):
             IT_ROWS[OTH_REV] = qrow(OTH_REV, OD["rev"], f"本年前 {OD['n']} 季实际。首年各项 = 已公布实际 + 判断的比率 × 其余季度营收")
@@ -854,7 +857,7 @@ def build(cal: dict, path: str) -> dict:
     cal["_rows"] = dict(SCEN=SCEN, G_ROW=G_ROW, M_ROW=M_ROW, CX_ROW=CX_ROW, SB_ROW=SB_ROW, IT=IT_ROWS,
                         OPEX_ROW=OPEX_ROW, STR=STR, NJ=NJ,
                         GR=GR, OR_=OR_, DR=DR, FN=FN, DG=DG_ROW, DM=DM_ROW,
-                        HC=HC, CC=CC, BASE=BASE, NH=NH, NY=NY, ENDS=ENDS)
+                        HC=HC, CC=CC, BASE=BASE, NH=NH, NY=NY, ENDS=ENDS, CHK=CHK)
     # 驱动因子分解：只有上游（ir-agent 的方法论预研）给出 drivers 时才建表；
     # 没有时工作簿形状与从前完全一致（与 ashare_build 同一约定）
     SP = JU.get("spread")                  # 悲观、乐观的合成（ir-agent 第二批第 3 项）；没有时三档照旧
@@ -1451,6 +1454,20 @@ def _dcf_sheet(wb, cal, path):
 
     _engine(wb, cal, dict(WC=WCr, WT=WTr, GT=GTr, MY=MYr, RL=RLr, RQ=RQr, TT=TTr, ND=NDr, NO=NOr, FN=FNr, DFO=DFO,
                           MM=MMr, MS=MSr, SH=SHr, PS=PSr, GSTART=r + 2, DCF=w))
+    d, z, z3 = "'5_DCF'!", CL(1 + NY), CC[-1]
+    IT, INA = R["IT"], "'1_Assumptions'"
+    import checks_sheet
+    span = lambda q: f"SUM({d}B{q}:{z}{q})"
+    checks_sheet.fill(wb["1_Assumptions"], R["CHK"], cal, dict(
+        ps=f"{d}B{PSr}", price=f"{d}B{PRr}", up=f"{d}B{UPr}",
+        lo=f"{d}D{SHROW + 1 + WACC_OFFS.index(0.01)}", hi=f"{d}D{SHROW + 1 + WACC_OFFS.index(-0.01)}",
+        g=f"{d}B{GTr}", rf=f"{d}B{RFr}", rr=f"IF({d}B{DEr}=1,0,{d}B{RRr})", tv=f"{d}B{TVr}", tw=f"{d}B{TWr}",
+        nopat_t=f"{d}B{NPr}", nopat_n=f"{d}{z}{EAr}", netinv_n=f"(-{d}{z}{CXr}-{d}{z}{DPr}-{d}{z}{AMr}-{d}{z}{WKr})",
+        cx_sum=f"(-{span(CXr)})", da_sum=f"({span(DPr)}+{span(AMr)})",
+        rev0=f"{P}!{R['BASE']}{RF['RV']}", rev5=f"{P}!{CC[4]}{RF['RV']}", rev_n=f"{P}!{z3}{RF['RV']}",
+        cap0=f"({B_}!{R['BASE']}31+{B_}!{R['BASE']}12)", cap_n=f"({B_}!{z3}31+{B_}!{z3}12)",
+        pub=(f'IF({INA}!B{IT["锚定开关（1=锚定 0=按增速外推）"]}=1,{IT["pub"]}/{INA}!B{IT["fy_rev"]},"{checks_sheet.NA}")'
+             if IT.get("fy_rev") else None)), True, USD)
     wb.save(path)
     return dict(path=path, rows=dict(PS=PSr, WC=WCr, GT=GTr, EQ=EQr, GX=GXr, EV=EVr, EV0=EV0,
                                      ND=NDr, NO=NOr, FN=FNr, SH=SHr, FF=FFr, TT=TTr, RO=ROr,
