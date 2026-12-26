@@ -90,3 +90,15 @@ def test_回读认得这两项():
     good = {"judged": {"capex": [.02] * 5, "tax": [.2] * 5}, "steady": {"capex": .03}}
     assert dcf._readback_opex(judg, good, 1e-9) == []
     assert len(dcf._readback_opex(judg, {"judged": {"capex": [.05] * 5, "tax": [.1] * 5}, "steady": {"capex": .09}}, 1e-9)) == 3
+
+
+def test_中性路径带费用资本开支税率_首年并入已公布季度():
+    from types import SimpleNamespace as NS
+    row = lambda k, y, v: NS(driver=f"opex:{k}", year=y, base=v)
+    a = NS(market="us", opex_rows=[row(k, y, v) for k, v in (("研发费用率", .1), ("销售及管理费用率", .2), ("其他经营费用率", .0),
+                                                              ("资本开支率", .08), ("有效税率", .2)) for y in (1, 2)],
+           year1_cal={"interim": {"fy_rev": 100.0}, "judg": {"other_op_detail": dict(n=3, rev=75.0, rd=9.0, sga=15.0, cost=1.0, capex=3.0)}})
+    p = OJ.base_paths(a, 2)
+    assert p["opex"] == [pytest.approx((25 + .3 * 25) / 100), pytest.approx(.3)]
+    assert p["capex"][0] == pytest.approx((3 + 2) / 100) and p["tax"] == [.2, .2]
+    assert OJ.base_paths(NS(market="us", opex_rows=a.opex_rows[:3]), 2) == {}
