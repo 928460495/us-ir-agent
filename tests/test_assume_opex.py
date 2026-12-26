@@ -13,6 +13,8 @@ US_TEXT = "\n".join(
     + [f"假设: 研发费用率 | 第{y}年 | 14% | 12% | 10% | 理由 [[revenue@2025FY]]" for y in range(1, 6)]
     + [f"假设: 销售及管理费用率 | 第{y}年 | 40% | 36% | 32% | 理由" for y in range(1, 6)]
     + [f"假设: 其他经营费用率 | 第{y}年 | 2% | 1% | 0% | 理由" for y in range(1, 6)]
+    + [f"假设: 资本开支率 | 第{y}年 | 4% | 3% | 2% | 理由" for y in range(1, 6)]
+    + [f"假设: 有效税率 | 第{y}年 | 18% | 17% | 16% | 理由" for y in range(1, 6)]
     + ["假设: 稳态毛利率 | 稳态 | 78% | 80% | 82% | 同业成熟中位数",
        "假设: 稳态研发费用率 | 稳态 | 12% | 10% | 8% | 理由",
        "假设: 稳态销售及管理费用率 | 稳态 | 30% | 25% | 20% | 理由",
@@ -95,6 +97,6 @@ def test_A股三项():
 
 
 def test_整块没填不判算不下去_但记成问题():
-    text = "\n".join(l for l in US_TEXT.splitlines() if "费用率" not in l and "稳态" not in l and "ROIC" not in l)
+    text = "\n".join(l for l in US_TEXT.splitlines() if not any(k in l for k in ("费用率", "稳态", "ROIC", "资本开支率", "有效税率")))
     blocking, problems = OJ.check(assume.parse(text, 5, us=True))
     assert blocking == [] and any("没有填费用率" in p and "第④步会停下" in p for p in problems)

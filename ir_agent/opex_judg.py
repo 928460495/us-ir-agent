@@ -23,7 +23,7 @@ CAPEX, TAX = "资本开支率", "有效税率"
 STEADY_CAPEX = "稳态资本开支率"          # 选填：不写就由折旧率、固定资产占营收、永续增长率推出
 TERM_G = "永续增长率"                    # 选填，三档同值：不写按 2.5% 与无风险利率较小者
 TERM_G_DEFAULT, TERM_G_MAX = 0.025, 0.035
-PREMIUM_NORMAL, PREMIUM_MAX = 0.03, 0.06        # 长期超额回报：常规上限；宽护城河写明理由后的上限
+PREMIUM_NORMAL, PREMIUM_MAX = 0.03, 0.06        # 长期超额回报：中性值的常规上限；宽护城河写明理由后的上限
 JUDGED_YEARS = 5
 ROIC_PREMIUM = "终值ROIC溢价"
 STEADY_GM = "稳态毛利率"
@@ -184,13 +184,14 @@ def check(a) -> tuple[list[str], list[str]]:
     if TERM_G in optional_items(market) and (why := terminal_growth(a, getattr(a, "rf", None))[1]):
         blocking.append(why)
     prem = next((r for r in a.steady_rows if row_label(r) == ROIC_PREMIUM), None)
-    if prem is not None and (top := max(float(prem.bear), float(prem.base), float(prem.bull))) > PREMIUM_NORMAL + 1e-9:
+    if prem is not None:
         from ir_agent import moat_evidence as ME
         wide = ME.width((getattr(a, "moat", None) or {}).get("moats") or []) == "宽"
+        top, mid = max(float(prem.bear), float(prem.base), float(prem.bull)), float(prem.base)
         if top > PREMIUM_MAX + 1e-9:
             problems.append(f"{show(ROIC_PREMIUM)}最高 {top:.1%}，超过 6 个百分点：很少有公司能永远保持，请下调")
-        elif not wide or not (prem.note or "").strip():
-            problems.append(f"{show(ROIC_PREMIUM)}最高 {top:.1%}，超过 3 个百分点：只有护城河判为宽、并写明多年证据时才可以")
+        elif mid > PREMIUM_NORMAL + 1e-9 and not (wide and (prem.note or "").strip()):
+            problems.append(f"{show(ROIC_PREMIUM)}中性 {mid:.1%}，超过 3 个百分点：只有护城河判为宽、并写明多年证据时才可以")
     for r in list(a.opex_rows) + list(a.steady_rows):
         item = r.driver.split(":", 1)[1]
         where = item if r.year == 0 else f"{item} 第 {r.year} 年"
@@ -382,7 +383,7 @@ def prompt_section(market: str, judg: dict) -> str:
         "增速线性回落到永续增长率、把毛利率与各费用率线性收敛到你给的稳态值 —— **过渡期你不用填**。"
         "稳态值是公司成熟后的长期水平，参照同业成熟公司；终值ROIC溢价就是长期新增投资的超额回报：过渡期结束以后"
         "每一笔新投资的回报率比 WACC 高多少。按护城河能维持的年数和多年证据给，理由里写清楚：没有护城河接近 0；"
-        "窄护城河只对应约十年，十年后还给正数要说明原因；宽护城河才支持长期为正，默认不超过 3 个百分点，写明多年证据后最高 6 个百分点。给得越高，等于让超额回报永远保持下去。",
+        "窄护城河只对应约十年，十年后还给正数要说明原因；宽护城河才支持长期为正。中性值一般不超过 3 个百分点，宽护城河写明多年证据后最高 6 个百分点。给得越高，等于让超额回报永远保持下去。",
         "",
         f"**三档方向**：费用率{'、' + '、'.join(CASH_ITEMS[market]) if CASH_ITEMS[market] else ''}是成本项，**悲观 ≥ 中性 ≥ 乐观**（悲观更高）；稳态毛利率与终值ROIC溢价"
         "是收益项，悲观 ≤ 中性 ≤ 乐观。单位一律带 %（如 38.3%）。",

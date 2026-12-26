@@ -17,7 +17,7 @@ JUDG = {"opex_hist": {"years": ["FY2021A", "FY2022A", "FY2023A", "FY2024A", "FY2
             quarters=[dict(label="Q1", rev=12472, cost=21), dict(label="Q2", rev=13380, cost=23),
                       dict(label="Q3", rev=13380, cost=10)],
             prev_quarters=[dict(label="Q4", rev=11822, cost=1059)],
-            named=[dict(name="无形资产减值", hist={"2024-12-31": 886.0, "2025-12-31": 1033.0}, ytd=None)], rem_hist=[])}
+            rd=0.0, sga=11167.0, capex=None, named=[dict(name="无形资产减值", hist={"2024-12-31": 886.0, "2025-12-31": 1033.0}, ytd=None)], rem_hist=[])}
 
 
 def _rows(items):
@@ -49,7 +49,7 @@ def test_旧文件缺这一项_停下并说清要重跑假设步骤():
     with pytest.raises(SystemExit) as e:
         _require_opex(_a(*OLD), Path("x/assumptions.json"))
     assert ITEM in str(e.value) and "--assume" in str(e.value) and "均值" in str(e.value)
-    _require_opex(_a(OJ.OPEX_ITEMS["us"], OJ.steady_items("us")), Path("x"))        # 新文件放行
+    _require_opex(_a(OJ.judged_items("us"), OJ.steady_items("us")), Path("x"))        # 新文件放行
 
 
 def test_提示词给五年_今年各季与点名项目_并要求分开():
@@ -65,7 +65,7 @@ def test_审核规则要求判断一次性与经常性():
 
 
 def test_营业利润率含这一项_说明不再写不含():
-    a = _a(OJ.OPEX_ITEMS["us"], OJ.steady_items("us"))
+    a = _a(OJ.judged_items("us"), OJ.steady_items("us"))          # 资本开支率、税率不进营业利润率
     out = "\n".join(OJ.margin_lines(a, {c: [.6] * 5 for c in ("bear", "base", "bull")}, {}))
     assert "54.00%" in out and "不含其他经营损益" not in out
 
@@ -82,7 +82,7 @@ CAL = {"interim": {"fy_rev": 52073.0, "fy_cogs": 19265.0}, "judg": dict(JUDG)}
 
 
 def test_首年剩余季度不可能时给理由():
-    why = OJ.year1_problem(CAL, sga=.306, rd=0, other=.0525 * 52073 / 12841)
+    why = OJ.year1_problem(CAL, sga=.306, rd=0, other=.35)
     assert "剩余季度经营利润率" in why
     assert OJ.year1_problem(CAL, sga=.29, rd=0, other=.02) == ""
 
@@ -92,7 +92,7 @@ def test_没有季度明细或没有锚定时不查():
 
 
 def test_阶段三把不可能的首年当成算不下去():
-    a = _a(OJ.OPEX_ITEMS["us"], OJ.steady_items("us"))
+    a = _a(OJ.judged_items("us"), OJ.steady_items("us"))
     a.year1_cal = CAL
     for r in a.opex_rows:
         if r.driver.endswith("销售及管理费用率"):
