@@ -3619,7 +3619,7 @@ def _peer_date_gap_note(qday, peer_dates: dict) -> str:
 
 
 def _judged_labels(cal: dict) -> list[str]:
-    """第③步只判断前五年（opex_judg.JUDGED_YEARS）；第 6–10 年是过渡期，由工作簿公式按规则收敛。"""
+    """第③步只判断前五年（opex_judg.JUDGED_YEARS）；其后是过渡期，由工作簿公式按规则收敛。"""
     from ir_agent.opex_judg import JUDGED_YEARS
 
     return list((cal.get("periods") or {}).get("proj") or [])[:JUDGED_YEARS]
@@ -5318,6 +5318,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
     try:
         cal = dcf.calibrate_only(code, as_of=as_of, ledger=r.ledger, **_dcf_kw(r))
         anchor = assume.anchor_from_cal(assume.with_days(cal, a))
+        a.rf = (cal.get("dcf") or {}).get("rf")
     except dcf.DcfUnavailable:
         anchor = None
     # **只计算，不再判断**（子项目三）：人在门③ 签了字，AI 审核也已在第一阶段

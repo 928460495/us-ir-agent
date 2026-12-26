@@ -94,9 +94,10 @@ def checklist(a, balances=()) -> list[tuple[str, str]]:
     if getattr(a, "opex_rows", None) or getattr(a, "steady_rows", None):
         # 费用率与稳态值（2026-11-16）。只在填了才扩充 —— 实跑回放与旧文件没有这两块
         from ir_agent import opex_judg as OJ
-        for it in OJ.OPEX_ITEMS[a.market]:
+        for it in OJ.judged_items(a.market):
             items += [("取值", it), ("依据", it)]
-        for it in OJ.steady_items(a.market):
+        filled = {OJ.row_label(r) for r in a.steady_rows}
+        for it in OJ.steady_items(a.market) + tuple(x for x in OJ.optional_items(a.market) if x in filled):
             items += [("取值", it), ("依据", it)]
         items += [("合成", "营业利润率"), ("后果", "稳态营业利润率")]
     return items
@@ -183,11 +184,14 @@ RULES = """你是研究总监，正在审核一份 **DCF 判断项**（营收与
   —— 处在经营杠杆释放期的公司（费用率逐年单向下降），取历史均值等于让营业利润率倒退回几年前；
   成熟公司费用率平稳，平线是合理的。
 - 其他经营费用率（仅美股；重组、减值、和解等）：理由有没有把**一次性**与经常性分开、分得对不对（对照逐年、逐季与
-  文件点名的项目）；取历史均值、把一次性大额减值延续到以后各年、或没有理由地填 0，都应指出。第 1 年的数只用于
-  剩余季度，已公布季度由代码取实际。
-- 稳态值（取值、依据两类下的各稳态项）：公司成熟后的长期水平，第 6–10 年按线性收敛过去。
+  文件点名的项目）；取历史均值、把一次性大额减值延续到以后各年、或没有理由地填 0，都应指出。美股第 1 年
+  的费用率与资本开支率只用于剩余季度，已公布季度由代码取实际。
+- 资本开支率、有效税率（仅美股）：资本开支对照历史、今年已公布部分与公司公布的计划；公司还在增长、资本开支却长期低于
+  折旧，或扩产计划没有反映，都应指出。税率看一次性税款剔除了没有、与公司指引差多少；没有理由拉开时三档相同是对的。
+- 永续增长率（选填，仅美股）：高于 2.5% 的，看理由撑不撑得住「永远」二字。
+- 稳态值（取值、依据两类下的各稳态项）：公司成熟后的长期水平，第 5 年之后的过渡期按线性收敛过去。
   稳态毛利率与费用率应参照同业成熟公司；终值ROIC溢价（长期新增投资的超额回报）要与护城河
-  的宽窄、能维持的年数对得上：没有护城河接近 0，窄只对应约十年，宽才支持长期为正；过高等于把超额回报永续化。
+  的宽窄、能维持的年数对得上：没有护城河接近 0，窄只对应约十年，宽才支持长期为正；超过 3 个百分点只有宽护城河且写明多年证据才可以，最高 6 个；过高等于把超额回报永续化。
   代码事实里的「护城河判断与多年证据」列出了对不上的地方，逐条看理由有没有回答。
 - 营业利润率（合成类）：代码给的三档路径（毛利率 − 各费用率）是否与历史趋势衔接、是否单调拉开；
   稳态营业利润率（后果类）：放到同业成熟水平下看是否可能。
@@ -701,6 +705,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         a.disclosed = judg.get("disclosed") or {}
         a.handoff = judg.get("handoff") or {}
         a.moat = judg.get("moat") or {}
+        a.rf = judg.get("rf")
         a.opex_peers = judg.get("opex_peers") or {}
         facts = assume.check(a, len(labels), ledger=ledger, body=body, as_of=as_of,
                              decomps=decomps, base_margin=base_margin, anchor=anchor,

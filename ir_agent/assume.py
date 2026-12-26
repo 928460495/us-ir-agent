@@ -498,6 +498,7 @@ class AssumptionSet:
     anchor_y1: tuple | None = None
     # 首年剩余季度检查的输入（中期锚定 + 其他经营费用逐季明细，仅美股）。派生量，不进 JSON。
     year1_cal: dict | None = None
+    rf: float | None = None                             # 无风险利率：永续增长率的上限。派生量，不进 JSON
     opex_peers: dict = field(default_factory=dict)      # 同业费用率参照（`opex_peers`，仅美股；进 JSON 给网站用）
     # 分解模式：首年因子按真实判断填，合成与锚定值对不上时填写者写的「锚定说明」（#3，2026-12-02）。
     # 代码把偏差连同这句交审核者，不要求因子凑出锚定值。
@@ -2998,6 +2999,12 @@ def apply_to(cal: dict, a: AssumptionSet, case: Case = Case.BASE) -> dict:
     ju.update(OJ.judg_block(a))         # 费用率逐年三档与稳态值（没有时不写，建表按校准值）
     out = dict(cal)
     out["judg"] = ju
+    if OJ.TERM_G in OJ.optional_items(a.market or "us") and a.steady_rows:
+        g, why = OJ.terminal_growth(a, (cal.get("dcf") or {}).get("rf"))
+        if why:
+            raise AssumeFailed(why)
+        if g is not None:
+            out["dcf"] = {**cal["dcf"], "g": g, "g_note": next(r.note for r in a.steady_rows if OJ.row_label(r) == OJ.TERM_G)}
     return out
 
 

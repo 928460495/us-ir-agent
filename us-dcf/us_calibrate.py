@@ -296,6 +296,15 @@ def _rate_inputs(rf: dict, sp: dict, erp: dict, geo: dict) -> list[dict]:
     return out
 
 
+def _cash_hist(years, capex, dep, tax, tax_note, other, ppe_rev, deprate, g) -> dict:
+    """第③步判断资本开支率与有效税率的参照（`opex_judg.cash_lines`）。"""
+    rnd = lambda xs: [None if x is None or not np.isfinite(x) else round(float(x), 4) for x in xs]
+    return {"years": years, "资本开支率": rnd(capex), "有效税率": rnd(tax), "dep_rev": rnd(dep), "tax_note": tax_note,
+            "ytd_capex": round(other["capex"] / other["rev"], 4) if other.get("n") and other.get("capex") is not None else None,
+            "ppe_rev": round(ppe_rev, 4), "deprate": round(deprate, 4), "g": round(g, 4),
+            "steady_capex": round(opening.steady_capex(ppe_rev, deprate, g), 4)}
+
+
 def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
               stmts: dict | None = None, quote: dict | None = None,
               px: pd.DataFrame | None = None, mkt: pd.DataFrame | None = None,
@@ -373,8 +382,9 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
         resid_hist.append((_safe(inc, "经营利润", e) - (gp - rdv - sgv)) / rev[e] if rev[e] else np.nan)
     resid = _mean(resid_hist)
 
-    taxr, tax_note = opening.tax_rate(opening.tax_history(inc, D.series(g, [equity_method.INCOME])),
-                                      opening.ytd_tax(g, last))
+    tax_hist = opening.tax_history(inc, D.series(g, [equity_method.INCOME]))
+    taxr, tax_note = opening.tax_rate(tax_hist, opening.ytd_tax(g, last))
+    other = D.other_op_detail(g, ends)
 
     ni_all = [_safe(inc, "净利润", e) for e in ends]
     nci = [_safe(inc, "少数股东损益", e) for e in ends]
@@ -512,7 +522,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
                  cash_yield=round(min(rf, 0.045), 4),
                  mincash=round(max(o["cash"] * 0.5, float(rev[last]) * 0.03), 1),
                  sweep=round(float(rev[last]) * 0.05, 1)),
-        judg=dict(growth=_fade(g_hist[-1] if g_hist else .05, g_term, nyears,
+        judg=dict(rf=rf, growth=_fade(g_hist[-1] if g_hist else .05, g_term, nyears,
                                fade_years if fade_years else min(nyears, 5)),
                   fade_years=int(fade_years) if fade_years else min(nyears, 5),
                   gm=[round(gm_mean, 4)] * nyears,
@@ -532,7 +542,9 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
                              "销售及管理费用率": [round(float(x), 4) if np.isfinite(x) else None
                                              for x in sga_hist],
                              "其他经营费用率": other_cost_hist(resid_hist)},
-                  other_op_detail=D.other_op_detail(g, ends)),
+                  other_op_detail=other,
+                  cash_hist=_cash_hist([fy_lab(e) for e in ends], R("资本开支", cfs), R("折旧", cfs), tax_hist, tax_note,
+                                       other, ppe_rev, deprate, g_term)),
         dcf=dict(rf=rf, erp=(geo["erp"] if geo["ok"] else erp_i["erp"]), beta=beta5, kd=kdinfo["kd"], wd=round(wd, 4),
                  # 终值税率用【合并边际税率】而非联邦法定税率：
                  # 21%（联邦）+ 5%（州加权）×(1 − 21%) = 24.95% ≈ 25%。

@@ -45,8 +45,8 @@ DEFAULT_DIR = Path(__file__).resolve().parent.parent / "ashare-dcf"
 ENV_DIR_US = "US_DCF_DIR"
 DEFAULT_DIR_US = Path(__file__).resolve().parent.parent / "us-dcf"
 
-# 预测期（spec 2026-11-16）：第 1–5 年判断项，第 6–10 年按规则向稳态收敛（工作簿活公式）
-HORIZON = 10
+# 预测期：第 1–5 年判断项，其后为过渡期，按规则向稳态收敛（工作簿活公式）。过渡期五年；护城河判为宽时十年
+HORIZON, HORIZON_WIDE = 10, 15
 
 YI = Decimal("100000000")          # ashare-dcf 以亿元计，账本以元计
 
@@ -234,6 +234,7 @@ class DcfResult:
     # 研发资本的摊销年限与历史是否覆盖「年限 + 1」年（两个市场；终审 I3）
     rd_life: Decimal | None = None
     rd_complete: bool | None = None
+    years: int = HORIZON
 
     @property
     def upside(self) -> Decimal | None:
@@ -257,14 +258,16 @@ class DcfResult:
         lines.append(f"  每股内在价值 [[valuation.value_per_share{at}]]　"
                      f"现价 [[valuation.price{at}]]")
         # 写中文数字：这一行进研报提示词，阿拉伯数字会被裸数字审计判掉
-        lines.append("  预测期十年：第一至五年为人批准的判断项；第六至十年为过渡期，营收增速线性回落到"
-                     "永续增长率、毛利率与费用率线性收敛到稳态值；终值 ROIC 收敛至终值 WACC 加溢价，"
-                     "终值 Beta 向一收敛")
+        long = self.years > HORIZON
+        lines.append(f"  预测期{'十五' if long else '十'}年：第一至五年为人批准的判断项；第六至{'十五' if long else '十'}年为过渡期"
+                     f"{'（护城河判为宽，过渡期十年）' if long else ''}，营收增速线性回落到永续增长率、毛利率与费用率线性收敛到"
+                     "稳态值" + ("，资本开支、税率、折现率同步走到终值水平" if us else "") + "；终值 ROIC 收敛至终值 WACC 加溢价，"
+                     + ("终值 Beta 限在零点八至一点二" if us else "终值 Beta 向一收敛"))
         lines.append(f"  WACC [[valuation.wacc{at}]]　终值 ROIC "
                      f"[[valuation.terminal_roic{at}]]　"
                      f"终值占企业价值 [[valuation.terminal_share{at}]]")
         if self.wacc_term is not None:
-            lines.append(f"  终值 WACC [[valuation.wacc_term{at}]]（终值 Beta 向一收敛；终值 ROIC 应与终值 WACC 比，"
+            lines.append(f"  终值 WACC [[valuation.wacc_term{at}]]（终值 ROIC 应与终值 WACC 比，"
                          "不是与上面明确期的 WACC 比 —— 高于终值 WACC 即终值期新增投资创造价值）")
         if self.rd_life is not None:
             cov = ("研发历史覆盖摊销期" if self.rd_complete else
@@ -766,6 +769,13 @@ def _calibrate(D, C, code: str, as_of: date, ledger, years: int, annual_url: str
     return cal, notes, stmts
 
 
+def horizon(assumptions) -> int:
+    """预测期年数。看判断项里存的护城河判断（填写时从战略稿读来，与判断项一起签过名）。目前只用于美股。"""
+    from ir_agent import moat_evidence as ME
+    wide = ME.width((getattr(assumptions, "moat", None) or {}).get("moats") or []) == "宽"
+    return HORIZON_WIDE if wide and getattr(assumptions, "market", "") == "us" else HORIZON
+
+
 def calibrate_only(code: str, *, as_of: date, ledger=None, years: int = HORIZON,
                    dirpath: Path | None = None, us_ctx: dict | None = None, annual_url: str = "",
                    industry: str = "") -> dict:
@@ -884,7 +894,7 @@ def _anchor_note(judg: dict, inp: dict, rule: str = "") -> str:
 
 
 _OPEX_KEY = {"研发费用率": "rd", "销售及管理费用率": "sga", "销售费用率": "sell", "管理费用率": "admin",
-             "其他经营费用率": "oth"}
+             "其他经营费用率": "oth", "资本开支率": "capex", "有效税率": "tax"}
 
 
 def _readback_opex(judg: dict, inp: dict, tol: float) -> list[str]:
@@ -994,7 +1004,7 @@ def _spread(raw_cal: dict, cal: dict, assumptions, B, V, C) -> dict:
 
 
 def run(code: str, out_dir: str | Path, *, as_of: date,
-        ledger: FactLedger | None = None, years: int = HORIZON,
+        ledger: FactLedger | None = None, years: int | None = None,
         dirpath: Path | None = None, assumptions=None,
         approved_by: str = "", us_ctx: dict | None = None, annual_url: str = "",
         industry: str = "") -> DcfResult:
@@ -1010,6 +1020,7 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
     from ir_agent.market import is_us
 
     us = is_us(code)
+    years = years or horizon(assumptions)
     D, C, B, V = _load_for(code, dirpath)
     cal, notes, stmts = (_calibrate_us(D, C, code, as_of, ledger, years, us_ctx or {}) if us
                          else _calibrate(D, C, code, as_of, ledger, years, annual_url, industry))
@@ -1115,7 +1126,7 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
     from ir_agent import moat_evidence as ME
     ev0 = Decimal(str(dv["ev0"] if "ev0" in dv else dv["ev"]))         # us-dcf 叫 ev
     res = DcfResult(
-        code=code, workbook=str(wb),
+        code=code, workbook=str(wb), years=years,
         price=Decimal(str(meta["price"])),
         value_per_share=Decimal(str(dv["ps"])),
         wacc=Decimal(str(dv["wacc"])),

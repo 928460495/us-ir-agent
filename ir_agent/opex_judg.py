@@ -17,6 +17,13 @@ OPEX_ITEMS: dict[str, tuple[str, ...]] = {
     "us": ("研发费用率", "销售及管理费用率", "其他经营费用率"),
     "cn": ("销售费用率", "管理费用率", "研发费用率"),
 }
+# 不进营业利润率、但一样逐年判断的两项（2026-12-26）。此前资本开支取近三年均值用十年，三档相同，人没有地方改
+CASH_ITEMS: dict[str, tuple[str, ...]] = {"us": ("资本开支率", "有效税率"), "cn": ()}
+CAPEX, TAX = "资本开支率", "有效税率"
+STEADY_CAPEX = "稳态资本开支率"          # 选填：不写就由折旧率、固定资产占营收、永续增长率推出
+TERM_G = "永续增长率"                    # 选填，三档同值：不写按 2.5% 与无风险利率较小者
+TERM_G_DEFAULT, TERM_G_MAX = 0.025, 0.035
+PREMIUM_NORMAL, PREMIUM_MAX = 0.03, 0.06        # 长期超额回报：常规上限；宽护城河写明理由后的上限
 JUDGED_YEARS = 5
 ROIC_PREMIUM = "终值ROIC溢价"
 STEADY_GM = "稳态毛利率"
@@ -27,6 +34,35 @@ OTHER = "其他经营费用率"                # 毛利 − 研发 − 销售管
 
 def steady_items(market: str) -> tuple[str, ...]:
     return (STEADY_GM, *("稳态" + x for x in OPEX_ITEMS[market]), ROIC_PREMIUM)
+
+
+def judged_items(market: str) -> tuple[str, ...]:
+    """逐年判断的科目：费用率分项，加资本开支率与有效税率。"""
+    return OPEX_ITEMS[market] + CASH_ITEMS[market]
+
+
+def optional_items(market: str) -> tuple[str, ...]:
+    return (STEADY_CAPEX, TERM_G) if CAPEX in CASH_ITEMS[market] else ()
+
+
+def terminal_growth(a, rf: float | None) -> tuple[float | None, str]:
+    """永续增长率 → (取值, 不能用的理由)。没写给 None，按默认。高于 2.5% 要写理由，任何时候不超过无风险利率。"""
+    r = next((x for x in a.steady_rows if row_label(x) == TERM_G), None)
+    if r is None:
+        return None, ""
+    g, top = float(r.base), min(TERM_G_MAX, rf if rf is not None else TERM_G_MAX)
+    if not (r.bear == r.base == r.bull):
+        return None, f"{TERM_G}三档要填同一个数（它不随情景变，好坏情景由前面各项体现）"
+    if not 0 <= g <= top + 1e-9:
+        return None, f"{TERM_G} {g:.2%} 不在 0 到 {top:.2%} 之间（上限取 3.5% 与无风险利率的较小者）"
+    if g > TERM_G_DEFAULT + 1e-9 and not (r.note or "").strip():
+        return None, f"{TERM_G} {g:.2%} 高于默认的 2.5%，要写明理由"
+    return g, ""
+
+
+def cost_rows(a) -> list:
+    """只含费用率分项的行 —— 营业利润率只减这些。"""
+    return [r for r in a.opex_rows if row_label(r) in OPEX_ITEMS[a.market]]
 
 
 def show(item: str) -> str:
@@ -41,7 +77,7 @@ def internal(cell: str) -> str:
 
 def _is_cost(item: str) -> bool:
     """成本项：悲观 ≥ 中性 ≥ 乐观。毛利率与 ROIC 溢价是收益项，方向相反。"""
-    return item.endswith("费用率")
+    return item.endswith("费用率") or item in (CAPEX, TAX, STEADY_CAPEX)
 
 
 def _name(cell: str, allowed: tuple[str, ...]) -> str | None:
@@ -55,7 +91,7 @@ def split_lines(text: str, market: str) -> tuple[str, str]:
     """把费用率与稳态行从判断项原文里分出来：(其余原文, 本模块的行)。"""
     from ir_agent.assume import _LINE
 
-    allowed = OPEX_ITEMS[market] + steady_items(market)
+    allowed = judged_items(market) + steady_items(market) + optional_items(market)
     mine: list[str] = []
     spans = []
     for m in _LINE.finditer(text):
@@ -78,7 +114,7 @@ def parse(text: str, market: str, years: int = JUDGED_YEARS):
     opex: dict[tuple[str, int], Row] = {}
     steady: dict[str, Row] = {}
     notes: list[str] = []
-    allowed = OPEX_ITEMS[market] + steady_items(market)
+    allowed = judged_items(market) + steady_items(market) + optional_items(market)
     for m in _LINE.finditer(text):
         parts = _cells(m.group(1))
         if len(parts) < 6:
@@ -87,7 +123,7 @@ def parse(text: str, market: str, years: int = JUDGED_YEARS):
         name = _name(parts[0], allowed)
         if name is None:
             continue
-        is_steady = name in steady_items(market)
+        is_steady = name in steady_items(market) + optional_items(market)
         if is_steady:
             year = 0
             where = name
@@ -113,8 +149,8 @@ def parse(text: str, market: str, years: int = JUDGED_YEARS):
             steady[name] = row
         else:
             opex[key] = row
-    opex_rows = [opex[k] for k in sorted(opex, key=lambda k: (OPEX_ITEMS[market].index(k[0]), k[1]))]
-    steady_rows = [steady[k] for k in steady_items(market) if k in steady]
+    opex_rows = [opex[k] for k in sorted(opex, key=lambda k: (judged_items(market).index(k[0]), k[1]))]
+    steady_rows = [steady[k] for k in steady_items(market) + optional_items(market) if k in steady]
     return opex_rows, steady_rows, notes
 
 
@@ -131,20 +167,30 @@ def check(a) -> tuple[list[str], list[str]]:
         return [], [f"没有填费用率（{'、'.join(OPEX_ITEMS[market])}）与稳态值 —— 第④步会停下，"
                     "需要补填（不会按近 3 年均值顶替）"]
     have = {(r.driver.split(":", 1)[1], r.year) for r in a.opex_rows}
-    for item in OPEX_ITEMS[market]:
+    for item in judged_items(market):
         miss = [y for y in range(1, JUDGED_YEARS + 1) if (item, y) not in have]
         if miss:
             blocking.append(f"{item} 缺第 {miss} 年")
     got = {r.driver.split(":", 1)[1] for r in a.steady_rows}
     for item in steady_items(market):
         if item not in got:
-            blocking.append(f"缺 {item}（稳态值，第 6–10 年过渡期收敛的目标）")
+            blocking.append(f"缺 {item}（稳态值，过渡期收敛的目标）")
     if market == "us":
         from ir_agent import opex_peers
         problems += opex_peers.outside(a)
         fatal, soft = _year1_check(a)
         blocking += [f"首年费用率不可能成立：{fatal}"] if fatal else []
         problems += soft
+    if TERM_G in optional_items(market) and (why := terminal_growth(a, getattr(a, "rf", None))[1]):
+        blocking.append(why)
+    prem = next((r for r in a.steady_rows if row_label(r) == ROIC_PREMIUM), None)
+    if prem is not None and (top := max(float(prem.bear), float(prem.base), float(prem.bull))) > PREMIUM_NORMAL + 1e-9:
+        from ir_agent import moat_evidence as ME
+        wide = ME.width((getattr(a, "moat", None) or {}).get("moats") or []) == "宽"
+        if top > PREMIUM_MAX + 1e-9:
+            problems.append(f"{show(ROIC_PREMIUM)}最高 {top:.1%}，超过 6 个百分点：很少有公司能永远保持，请下调")
+        elif not wide or not (prem.note or "").strip():
+            problems.append(f"{show(ROIC_PREMIUM)}最高 {top:.1%}，超过 3 个百分点：只有护城河判为宽、并写明多年证据时才可以")
     for r in list(a.opex_rows) + list(a.steady_rows):
         item = r.driver.split(":", 1)[1]
         where = item if r.year == 0 else f"{item} 第 {r.year} 年"
@@ -161,10 +207,11 @@ def check(a) -> tuple[list[str], list[str]]:
 
 
 def missing_items(a) -> list[str]:
-    """判断项文件里缺的费用率与稳态科目（旧文件没有「其他经营费用率」）。"""
+    """判断项文件里缺的科目（旧文件没有「其他经营费用率」「资本开支率」「有效税率」）。"""
     have = {r.driver.split(":", 1)[1] for r in list(a.opex_rows) + list(a.steady_rows)}
-    return [x for x in OPEX_ITEMS.get(a.market, ()) + (steady_items(a.market) if a.market in OPEX_ITEMS else ())
-            if x not in have]
+    if a.market not in OPEX_ITEMS:
+        return []
+    return [x for x in judged_items(a.market) + steady_items(a.market) if x not in have]
 
 
 def year1_problem(cal: dict, *, sga: float, rd: float, other: float) -> str:
@@ -174,7 +221,9 @@ def year1_problem(cal: dict, *, sga: float, rd: float, other: float) -> str:
         return ""
     from ir_agent.sources.edgar_facts import _load_shared
     fy = float(it["fy_rev"])
-    ebit = fy - float(it["fy_cogs"]) - fy * (rd + sga) - (d["cost"] + other * (fy - d["rev"]))
+    rest = fy - d["rev"]                                 # 已公布季度用实际数，判断的比率只用于其余季度
+    ebit = (fy - float(it["fy_cogs"]) - (d["rd"] + rd * rest) - (d["sga"] + sga * rest)
+            - (d["cost"] + other * rest))
     return _load_shared("input_checks").year1_remainder(
         fy_rev=fy, fy_ebit=ebit, ytd_rev=d["rev"], ytd_ebit=d["ebit"], past=d.get("rem_hist") or [])
 
@@ -203,8 +252,8 @@ def judg_block(a) -> dict:
                 d[c].append(float(getattr(r, c)))
         out["opex_scen"] = scen
     if a.steady_rows:
-        out["steady"] = {r.driver.split(":", 1)[1]: {c: float(getattr(r, c)) for c in ("bull", "base", "bear")}
-                         for r in a.steady_rows}
+        out["steady"] = {row_label(r): {c: float(getattr(r, c)) for c in ("bull", "base", "bear")}
+                         for r in a.steady_rows if row_label(r) != TERM_G}
     return out
 
 
@@ -284,6 +333,30 @@ def other_op_lines(judg: dict) -> list[str]:
     return out
 
 
+def cash_lines(judg: dict) -> list[str]:
+    """资本开支率与有效税率的证据：逐年历史、今年已公布季度、稳态默认值怎么来。"""
+    h = (judg or {}).get("cash_hist") or {}
+    ser = lambda k: "、".join(f"{y} {_pct(x)}" for y, x in zip(h.get("years") or [], h.get(k) or []) if x is not None) or "无"
+    out = ["", f"**{CAPEX}**（购建固定资产等的现金支出 ÷ 营收）：{ser(CAPEX)}。"]
+    if h.get("ytd_capex") is not None:
+        out.append(f"  - 今年已公布季度：{_pct(h['ytd_capex'])}。第 1 年填的比率只用于其余季度，代码把两段合并。")
+    if h.get("dep_rev"):
+        out.append(f"  - 折旧 ÷ 营收：{ser('dep_rev')}。公司还在增长时，资本开支长期低于折旧说不通，这样填要写明理由。")
+    if h.get("steady_capex") is not None:
+        out.append(f"  - {STEADY_CAPEX}可以不填，默认 {_pct(h['steady_capex'])}：固定资产占营收 {_pct(h['ppe_rev'])}，"
+                   f"折旧率 {_pct(h['deprate'])}，长期增长 {_pct(h['g'])}，按固定资产随营收同步增长推出。要改就写一行并说明理由。")
+    out.append("  - 公司公布过资本开支计划的，先写明数额，再说明采用或不采用；三档写成具体情形，例如扩产提前或推迟。")
+    out += ["", f"**{TAX}**（所得税 ÷ 税前利润，分母不含权益法投资收益）：{ser(TAX)}。"]
+    if h.get("tax_note"):
+        out.append(f"  - {h['tax_note']}。")
+    out.append("  - 先剔除一次性税款；公司给过全年税率指引的优先参照。没有理由拉开三档时可以三档相同。"
+               "第 6 年起代码逐年走到终值税率，你不用填。")
+    out += ["", f"**{TERM_G}**（选填，三档同一个数）：不写按 {_pct(h.get('g') if h.get('g') is not None else TERM_G_DEFAULT)}。"
+            "确有理由可以更高，但不超过 3.5%，也不超过无风险利率；理由写清楚为什么能长期快过整体经济的常规假设。",
+            f"  `假设: {TERM_G} | 稳态 | 3% | 3% | 3% | 理由与依据`"]
+    return out
+
+
 def _peer_lines(judg: dict) -> list[str]:
     from ir_agent import opex_peers
     return opex_peers.lines((judg or {}).get("opex_peers") or {}) or ["", "同业费用率：这次没有取到，稳态值按本司历史与行业常识判断，并写明依据。"]
@@ -301,14 +374,17 @@ def prompt_section(market: str, judg: dict) -> str:
         *history_lines(market, judg),
         *(_peer_lines(judg) if market == "us" else []),
         *(other_op_lines(judg) if OTHER in items else []),
+        *(cash_lines(judg) if CASH_ITEMS[market] else []),
         "",
-        f"稳态值（各一行，年份写「稳态」）：{'、'.join(steady)}。第 6–10 年是过渡期，代码按规则把"
-        "增速线性回落到永续增长率、把毛利率与各费用率线性收敛到你给的稳态值 —— **你不用填第 6–10 年**。"
-        "稳态值是公司成熟后的长期水平，参照同业成熟公司；终值ROIC溢价就是长期新增投资的超额回报：第 10 年以后"
+        *([f"{'、'.join(CASH_ITEMS[market])}同样要逐年三档，第 1–{JUDGED_YEARS} 年各一行，写法与费用率相同。", ""]
+          if CASH_ITEMS[market] else []),
+        f"稳态值（各一行，年份写「稳态」）：{'、'.join(steady)}。第 5 年之后是过渡期（宽护城河十年，其余五年），代码按规则把"
+        "增速线性回落到永续增长率、把毛利率与各费用率线性收敛到你给的稳态值 —— **过渡期你不用填**。"
+        "稳态值是公司成熟后的长期水平，参照同业成熟公司；终值ROIC溢价就是长期新增投资的超额回报：过渡期结束以后"
         "每一笔新投资的回报率比 WACC 高多少。按护城河能维持的年数和多年证据给，理由里写清楚：没有护城河接近 0；"
-        "窄护城河只对应约十年，十年后还给正数要说明原因；宽护城河才支持长期为正。给得越高，等于让超额回报永远保持下去。",
+        "窄护城河只对应约十年，十年后还给正数要说明原因；宽护城河才支持长期为正，默认不超过 3 个百分点，写明多年证据后最高 6 个百分点。给得越高，等于让超额回报永远保持下去。",
         "",
-        "**三档方向**：费用率是成本项，**悲观 ≥ 中性 ≥ 乐观**（悲观费用率更高）；稳态毛利率与终值ROIC溢价"
+        f"**三档方向**：费用率{'、' + '、'.join(CASH_ITEMS[market]) if CASH_ITEMS[market] else ''}是成本项，**悲观 ≥ 中性 ≥ 乐观**（悲观更高）；稳态毛利率与终值ROIC溢价"
         "是收益项，悲观 ≤ 中性 ≤ 乐观。单位一律带 %（如 38.3%）。",
         "",
         "`假设: <费用率科目> | 第N年 | <悲观> | <中性> | <乐观> | 理由与依据`",
@@ -323,7 +399,7 @@ def margin_lines(a, gm_by_case: dict, judg: dict | None = None) -> list[str]:
     if not a.opex_rows:
         return []
     by = {}
-    for r in a.opex_rows:
+    for r in cost_rows(a):
         by.setdefault(r.year, []).append(r)
     # A 股的营业利润扣税金及附加（会计准则口径；茅台约占营收 16%）—— 建模一直扣，展示此前漏了（2026-11-20）
     tsur = float((judg or {}).get("tsur") or 0) if a.market == "cn" else 0.0
@@ -332,7 +408,7 @@ def margin_lines(a, gm_by_case: dict, judg: dict | None = None) -> list[str]:
     elif a.market == "cn":
         head = "（毛利率 − 各费用率，悲观 / 中性 / 乐观；未扣税金及附加，建模另扣；不含其他经营损益）"
     else:
-        head = "（毛利率 − 各费用率，悲观 / 中性 / 乐观；第1年按判断值，未并入已公布季度的其他经营费用实际数）"
+        head = "（毛利率 − 各费用率，悲观 / 中性 / 乐观；第1年的费用率只用于还没公布的季度，建模时与已公布季度的实际数合并）"
     out = ["", "【营业利润率】" + head]
     for y in sorted(by):
         vals = []
@@ -367,8 +443,9 @@ def describe_lines(a) -> list[str]:
     def ref(r):
         refs = "；".join(b.describe() for b in r.bases)
         return refs or "⚠ 没有可核验的依据"
-    lines = ["## 费用率（三档；成本项 悲观 ≥ 中性 ≥ 乐观）", ""]
-    for item in OPEX_ITEMS.get(a.market, ()):
+    cash = CASH_ITEMS.get(a.market, ())
+    lines = [f"## 费用率{'、资本开支率与有效税率' if cash else ''}（三档；成本项 悲观 ≥ 中性 ≥ 乐观）", ""]
+    for item in OPEX_ITEMS.get(a.market, ()) + cash:
         got = sorted((r for r in a.opex_rows if row_label(r) == item), key=lambda r: r.year)
         if not got:
             continue
@@ -378,7 +455,7 @@ def describe_lines(a) -> list[str]:
             lines.append(f"| {lab} | {r.bear:.2%} | {r.base:.2%} | {r.bull:.2%} | {r.note or '—'} | {ref(r)} |")
         lines.append("")
     if a.steady_rows:
-        lines += ["## 稳态值（第 6–10 年过渡期线性收敛的目标；长期新增投资的回报率 = 长期 WACC + 超额回报，"
+        lines += ["## 稳态值（过渡期线性收敛的目标；长期新增投资的回报率 = 长期 WACC + 超额回报，"
                       f"超额回报在 assumptions.json 里叫「{ROIC_PREMIUM}」）", "",
                   "| 稳态项 | 悲观 | 中性 | 乐观 | 理由 | 依据 |", "| --- | --- | --- | --- | --- | --- |"]
         for r in a.steady_rows:
