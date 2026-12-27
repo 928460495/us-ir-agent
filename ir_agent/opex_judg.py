@@ -350,6 +350,7 @@ def cash_lines(judg: dict) -> list[str]:
     out += ["", f"**{TAX}**（所得税 ÷ 税前利润，分母不含权益法投资收益）：{ser(TAX)}。"]
     if h.get("tax_note"):
         out.append(f"  - {h['tax_note']}。")
+    out.append("  - 亏损年份不用填 0：代码在亏损那年不算税，并把亏损留到以后盈利时先抵。这里只写公司盈利后的正常税率。")
     out.append("  - 先剔除一次性税款；公司给过全年税率指引的优先参照。没有理由拉开三档时可以三档相同。"
                "第 6 年起代码逐年走到终值税率，你不用填。")
     out += ["", f"**{TERM_G}**（选填，三档同一个数）：不写按 {_pct(h.get('g') if h.get('g') is not None else TERM_G_DEFAULT)}。"

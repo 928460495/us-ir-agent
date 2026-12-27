@@ -56,15 +56,15 @@ def test_可口可乐_前三季多六天_第四季少六天():
 
 def test_调整后的首年_按每天营收外推_写出现在与调整后两个数():
     it = _ko(); d = it["days"]
-    per_day = (347 / 275) / (320 / 269)
-    assert d["fy_rev"] == pytest.approx(347 + 112 * per_day * 90 / 96)
+    fac = (91 / 91) * 90 / 96                                              # 最近一季两年都是 91 天
+    assert d["fy_rev"] == pytest.approx(347 + 112 * (1 + (117 / 110 - 1) * 0.9) * fac)
     assert d["growth"] == pytest.approx(d["fy_rev"] / 432 - 1) and d["growth_now"] == pytest.approx(it["fy_rev"] / 432 - 1)
     assert d["growth"] < d["growth_now"]
-    assert it["fy_rev"] == pytest.approx(347 + 112 * 347 / 320)            # 默认不采用
+    assert it["fy_rev"] == pytest.approx(347 + 112 * (1 + (117 / 110 - 1) * 0.9))            # 默认不采用
 
 
-def test_最近一季同比_只给一个对照数():
-    assert _ko()["latest_quarter"]["growth"] == pytest.approx((347 + 112 * 117 / 110) / 432 - 1)
+def test_年初至今同比_只给一个对照数():
+    assert _ko()["ytd"]["growth"] == pytest.approx((347 + 112 * 347 / 320) / 432 - 1)
 
 
 def test_天数差不到四天_不提示():

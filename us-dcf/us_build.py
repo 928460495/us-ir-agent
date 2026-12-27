@@ -36,6 +36,7 @@ from openpyxl.drawing.text import (CharacterProperties, Paragraph, ParagraphProp
                                    RegularTextRun)
 from openpyxl.comments import Comment
 from openpyxl.utils import get_column_letter as CL
+import nol
 
 NAVY = "1F3864"; RED = "C00000"; GREY = "808080"
 F_TTL = Font(bold=True, size=14, color=NAVY)
@@ -292,7 +293,7 @@ JUDGED_YEARS = 5
 # ir-agent 判断项（opex_judg）的中文科目名 → 工作簿行标签
 OPEX_LABEL = {"研发费用率": "研发费用 / 营收", "销售及管理费用率": "销售及管理费用 / 营收",
               "其他经营费用率": "其他经营费用 / 营收", "资本开支率": "资本开支 / 营收", "有效税率": "有效税率"}
-VERSION = 2                       # 算法版本：1 = 2026-12-26 以前（没有这一行的工作簿），验算按旧规则复算
+VERSION = nol.VERSION             # 算法版本：1 = 2026-12-26 以前（没有这一行的工作簿）；2 = 亏损年份按负税额算；验算按各自的规则复算
 WACC_OFFS = (-0.02, -0.01, 0.0, 0.01, 0.02)         # 敏感性表与引擎的 WACC 档
 OTH_REV = "已公布季度营业收入合计（与下列各行同季）"
 # 首年 = 已公布季度实际 + 判断的比率 × 其余季度营收：判断项行 → 实际数所在的行
@@ -305,8 +306,9 @@ WC_BASE = {"应收周转天数 DSO": ("基期 应收周转天数", "应收账款
            "应付周转天数 DPO": ("基期 应付周转天数", "应付账款", "基期营业成本", 365),
            "其他流动资产 / 营收": ("基期 其他流动资产占营收", "其他流动资产", "基期营业收入", 1),
            "其他流动负债 / 营收": ("基期 其他流动负债占营收", "其他流动负债", "基期营业收入", 1)}
+FADE_LBL = "同比逐季折扣（未公布季度）"
 DAYS_SW = "天数调整（1=采用 0=不采用）"
-DAYS_ROWS = ("去年已公布同季天数合计", "本年已公布季度天数合计", "去年其余季度天数合计", "本年其余季度天数合计")
+DAYS_ROWS = ("去年最近一季同季天数", "本年最近一季天数", "去年其余季度天数合计", "本年其余季度天数合计")
 
 
 def _more(n: int) -> str:
@@ -516,11 +518,10 @@ def build(cal: dict, path: str) -> dict:
     IT_ROWS = {}
     if IT and IT.get("fy_rev"):
         # 与 A 股同一规则（us_calibrate.quarterly_estimate）：已公布季度用实际，其余季度 =
-        # 去年同季 ×（1 + 年初至今同比），营收与营业成本各用各的同比。占比法降为参考。
+        # 去年同季 ×（1 + 最近一季同比 × 折扣的 j 次方），营收与营业成本各用各的同比。占比法降为参考。
         k = int(IT["k"])
-        # 标题与方式行同口径（NVDA-1202：方式 = 1 时仍写「按年初至今同比外推」，与下方方式行对不上）
-        how = ("其余季度营收按年初至今同比外推、营业成本按本年已公布季度毛利率外推（去年同季有一次性项目）"
-               if IT.get("cogs_mode") == "ytd_gm" else "其余季度按年初至今同比外推")
+        how = ("其余季度营收按最近一季同比逐季打折外推、营业成本按本年已公布季度毛利率外推（去年同季有一次性项目）"
+               if IT.get("cogs_mode") == "ytd_gm" else "其余季度按最近一季同比逐季打折外推")
         r = sec(r, f"三、锚定已披露季度（{IT['first']} ~ {IT['last']}，{IT['label']}已确定："
                    f"已公布季度用实际，{how}）")
         SW_LBL = "锚定开关（1=锚定 0=按增速外推）"
@@ -529,10 +530,8 @@ def build(cal: dict, path: str) -> dict:
         ws.cell(r, 6, "1 时首个预测年营收与毛利率取下方估算，忽略上方该年的判断项（三档相同：首年是实际 + 机械外推）"
                 ).font = Font(size=9, color=GREY)
         IT_ROWS[SW_LBL] = r; r += 1
-        # #2a（2026-12-02）：去年参与同比的季度有一次性项目时，未公布季度营业成本改按本年已公布季度
-        # 毛利率外推（识别规则见 us_calibrate.one_off_quarters，与 A 股同一规则）。
         from us_calibrate import cogs_mode_note
-        MODE_LBL = "营业成本外推方式（0=按年初至今同比 1=按本年已公布季度毛利率）"
+        MODE_LBL = "营业成本外推方式（0=按营业成本最近一季同比 1=按本年已公布季度毛利率）"
         ws.cell(r, 1, MODE_LBL).font = Font(size=10); ws.cell(r, 1).border = BX
         cc = ws.cell(r, 2, 1 if IT.get("cogs_mode") == "ytd_gm" else 0)
         cc.font = F_IN; cc.number_format = "0"
@@ -547,7 +546,7 @@ def build(cal: dict, path: str) -> dict:
             ws.cell(r, 6, f"已公布季度比去年{_more(DY['diff'])}，其余季度{_more(DY['diff_rem'])}（财年截止日按历年规律推算为 {DY['fy_end']}，"
                           f"以公司公布为准）。首年增速：现在 {DY['growth_now']:.2%}，按天数调整 {DY['growth']:.2%}").font = Font(size=9, color=GREY)
             IT_ROWS[DAYS_SW] = r; r += 1
-            for lbl, v in zip(DAYS_ROWS, (sum(DY["prev"]), sum(DY["cur"]), DY["prev_rem"], DY["cur_rem"])):
+            for lbl, v in zip(DAYS_ROWS, (DY["prev"][-1], DY["cur"][-1], DY["prev_rem"], DY["cur_rem"])):
                 ws.cell(r, 1, lbl).font = Font(size=10); ws.cell(r, 1).border = BX
                 cc = ws.cell(r, 2, v); cc.font = F_LNK; cc.number_format = "0"
                 r += 1
@@ -574,16 +573,19 @@ def build(cal: dict, path: str) -> dict:
                                     "已公布，取自 8-K 业绩新闻稿（10-Q 尚未申报）"
                                     if i < len(src) and src[i] == "8-K" else "已公布，取自 10-Q")
                                for i, v in enumerate(IT[f"q_cur_{tag}"])]
+        ws.cell(r, 1, FADE_LBL).font = Font(size=10); ws.cell(r, 1).border = BX
+        cc = ws.cell(r, 2, IT["fade"]); cc.font = F_IN; cc.number_format = "0.00"
+        ws.cell(r, 6, "离最近一季越远，同比打的折越多。0.9 是用历史数据检验后定的").font = Font(size=9, color=GREY)
+        IT_ROWS["fade"] = r; r += 1
         for tag, name in (("rev", "营业收入"), ("cogs", "营业成本")):
-            cur, prev = P[f"cur_{tag}"], P[f"prev_{tag}"]
-            ws.cell(r, 1, f"{name}年初至今同比").font = Font(size=10)
-            c = ws.cell(r, 2, f"=({'+'.join(f'B{x}' for x in cur)})/({'+'.join(f'B{x}' for x in prev[:k])})-1")
+            ws.cell(r, 1, f"{name}最近一季同比").font = Font(size=10)
+            c = ws.cell(r, 2, f"=B{P[f'cur_{tag}'][-1]}/B{P[f'prev_{tag}'][k - 1]}-1")
             c.font = F_FX; c.number_format = PCT2
             IT_ROWS[f"yoy_{tag}"] = r; r += 1
         for tag, name in (("rev", "营业收入"), ("cogs", "营业成本")):
             cur, prev = P[f"cur_{tag}"], P[f"prev_{tag}"]
             ws.cell(r, 1, f"→ 隐含全年{name}").font = Font(bold=True, size=10)
-            yoy = f"({'+'.join(f'B{x}' for x in prev[k:])})*(1+B{IT_ROWS[f'yoy_{tag}']})"
+            yoy = "(" + "+".join(f"B{x}*(1+B{IT_ROWS[f'yoy_{tag}']}*B{IT_ROWS['fade']}^{j})" for j, x in enumerate(prev[k:], 1)) + ")"
             if "天数系数" in IT_ROWS:
                 yoy += f"*B{IT_ROWS['天数系数']}"
             if tag == "cogs":
@@ -618,6 +620,8 @@ def build(cal: dict, path: str) -> dict:
     r = sec(r, "四、自动校准假设（从历史推导；可覆盖）")
     GEN_SPEC = [
         ("有效所得税率", GEN["tax"], PCT, "用于明确期 WACC 的债务税盾；逐年税率见上方「有效税率」各行"),
+        *((lbl, v, {"num": NUM, "pct": PCT, "int": "0"}[f], note) for lbl, v, f, note in
+          nol.params(True, GEN["tax"], tuple(GEN.get("nol") or (0.0, "")))),
         ("少数股东损益占比", GEN["mi_share"], PCT, "最近年报实际"),
         ("其他流动资产 / 营收", GEN["ocap"], PCT, "第 5 年起的水平：近3年均值，四年同向变化时取最新值"),
         ("其他流动负债 / 营收", GEN["oclp"], PCT, "同上"),
@@ -986,7 +990,17 @@ def _statements(wb, cal, path):
     # ---------- 2_Income（行号固定 6..26）----------
     wi = sheet("2_Income", "2E75B6")
     (RV, RG, RC, RGP, RGM, RRD, RSG, ROO, REBIT, RIE, RII, RON,
-     RPBT, RTAX, RNI, RMI, RNIP, RSH, REPS, RPE, RSBC) = range(6, 27)
+     RPBT, RTAX, RNI, RMI, RNIP, RSH, REPS, RPE, RSBC, RLP, RBP, RLE, RBE) = range(6, 31)
+    NOL = {k: f"{A}!$B${GR[k]}" for k in (nol.OPENING, nol.CAP, nol.YEARS)}
+
+    def losses(have, base, profit, what):
+        """两行：年初可抵扣亏损、计税利润。`what`：按哪个利润算。"""
+        at = lambda row: lambda k: f"{CC[k - 1]}{row}"
+        both = lambda i: nol.cells(i + 1, at(profit), at(have), at(base), NOL)
+        emit(wi, have, f"（算税用）年初可抵扣亏损 — {what}", [None] * NH, lambda c, i: "=" + both(i)[0], NUM, False,
+             "亏损那年不退税，记到这里，以后盈利先抵")
+        emit(wi, base, f"（算税用）计税利润 — {what}", [None] * NH, lambda c, i: "=" + both(i)[1], NUM, False,
+             "盈利 − 当年抵掉的以前亏损；亏损年份为 0")
     revh = hrow(INC, "营业收入")
     emit(wi, RV, "Revenue 营业收入", revh,
          lambda c, i: f"={pc(c)}{RV}*(1+{A}!$E${G_ROW+i}+{A}!$B${R['DG']})", NUM, True)
@@ -1030,7 +1044,8 @@ def _statements(wb, cal, path):
     emit(wi, RPBT, "Pretax income 税前利润", hrow(INC, "税前利润"),
          lambda c, i: f"={c}{REBIT}-{c}{RIE}+{c}{RII}+{c}{RON}", NUM, True)
     emit(wi, RTAX, "Income tax 所得税", hrow(INC, "所得税"),
-         lambda c, i: f"={c}{RPBT}*{A}!$E${R['OPEX_ROW']['有效税率']+i}")
+         lambda c, i: f"={c}{RBP}*{A}!$E${R['OPEX_ROW']['有效税率']+i}", NUM, False,
+         "计税利润（见本页最下方）× 当年税率")
     emit(wi, RNI, "Net income 净利润", hrow(INC, "净利润"),
          lambda c, i: f"={c}{RPBT}-{c}{RTAX}", NUM, True)
     emit(wi, RMI, "  less: NCI 少数股东损益", hrow(INC, "少数股东损益"),
@@ -1046,6 +1061,8 @@ def _statements(wb, cal, path):
     emit(wi, RSBC, "（备查）SBC 股份支付", hrow(CFS, "股份支付"),
          lambda c, i: f"={c}{RV}*{A}!$E${SB_ROW+i}", NUM, False,
          "已含在上方 R&D / SG&A 内，是真实成本，不加回自由现金流")
+    losses(RLP, RBP, RPBT, "按税前利润")
+    losses(RLE, RBE, REBIT, "按营业利润，FCFF 用")
 
     # ---------- 3_Balance（行号固定 6..30）----------
     wb_ = sheet("3_Balance", "2E75B6")
@@ -1226,11 +1243,11 @@ def _statements(wb, cal, path):
     ek(18, "Free cash flow (OCF − capex) 自由现金流", [None] * NH,
        lambda c, i: f"={c}15+{c}16", NUM, True)
     ek(19, "FCFF（无杠杆自由现金流）", [None] * NH,
-       lambda c, i: (f"={P}!{c}{REBIT}*(1-{A}!$E${R['OPEX_ROW']['有效税率']+i})+{c}7+{c}8"
+       lambda c, i: (f"={P}!{c}{REBIT}-{P}!{c}{RBE}*{A}!$E${R['OPEX_ROW']['有效税率']+i}+{c}7+{c}8"
                      f"+{c}16+SUM({c}10:{c}14)"), NUM, True,
-       "EBIT×(1−当年税率) + 折旧 + 摊销 − 资本开支 + 营运资本变动")
+       "EBIT − 计税利润×当年税率 + 折旧 + 摊销 − 资本开支 + 营运资本变动")
     cal["_ref"] = dict(RV=RV, RC=RC, RGP=RGP, REBIT=REBIT, RPBT=RPBT, RTAX=RTAX, RNI=RNI,
-                       RMI=RMI, RNIP=RNIP, RSH=RSH, REPS=REPS, RSBC=RSBC, RIE=RIE, RII=RII, RRD=RRD)
+                       RMI=RMI, RNIP=RNIP, RSH=RSH, REPS=REPS, RSBC=RSBC, RIE=RIE, RII=RII, RRD=RRD, RBE=RBE)
     return _dcf_sheet(wb, cal, path)
 
 
@@ -1313,7 +1330,9 @@ def _dcf_sheet(wb, cal, path):
     Er = r;  r = row(r, "EBIT（= Operating income）", lambda c, s, i: f"={P}!{s}{RF['REBIT']}")
     TYr = r; r = row(r, "当年税率", lambda c, s, i: f"={A}!$E${R['OPEX_ROW']['有效税率']+i}", PCT2, False,
                      "第 1–5 年为判断值，过渡期线性走到终值税率")
-    EAr = r; r = row(r, "EBIT × (1 − t)", lambda c, s, i: f"={c}{Er}*(1-{c}{TYr})")
+    BPr = r; r = row(r, "计税利润", lambda c, s, i: f"={P}!{s}{RF['RBE']}", NUM, False,
+                     "亏损年份为 0（不退税）；以前的亏损先抵再交税，见 2_Income 最下方")
+    EAr = r; r = row(r, "EBIT − 所得税", lambda c, s, i: f"={c}{Er}-{c}{BPr}*{c}{TYr}")
     DPr = r; r = row(r, "+ 折旧", lambda c, s, i: f"={K}!{s}7")
     AMr = r; r = row(r, "+ 无形摊销", lambda c, s, i: f"={K}!{s}8")
     CXr = r; r = row(r, "− 资本开支", lambda c, s, i: f"={K}!{s}16")
@@ -1580,7 +1599,8 @@ def _engine(wb, cal, D_):
         AR[lbl] = r; r += 1
     r += 1
 
-    C0, W_ = 4, 11
+    C0, W_ = 4, 13
+    NOL = {k: f"{A}!$B${GR[k]}" for k in (nol.OPENING, nol.CAP, nol.YEARS)}
     yc = lambda t, k: CL(C0 + W_ * (t - 1) + k)
     SUM0 = C0 + W_ * NY
     SC = {n_: CL(SUM0 + i) for i, n_ in enumerate(
@@ -1600,7 +1620,7 @@ def _engine(wb, cal, D_):
         hdr = ["场景", xlabel, ylabel]
         for t in range(1, NY + 1):
             hdr += [f"营收{t}", f"成本{t}", f"EBIT{t}", f"折旧{t}", f"资本开支{t}", f"期末固资{t}",
-                    f"摊销{t}", f"商誉无形{t}", f"研发资本{t}", f"NWC{t}", f"FCFF{t}"]
+                    f"摊销{t}", f"商誉无形{t}", f"研发资本{t}", f"NWC{t}", f"FCFF{t}", f"可抵亏损{t}", f"计税利润{t}"]
         hdr += ["PV明确期", "终值IC", "终值ROIC", "再投资率", "降级", "终值NOPAT",
                 "终值FCFF", "TV", "PV(TV)", "EV0", "EV", "全体权益", "少数股东", "归母权益", "每股"]
         for i, h in enumerate(hdr):
@@ -1674,7 +1694,9 @@ def _engine(wb, cal, D_):
                                           f"+{yc(t,0)}{r}*{wc('其他流动资产 / 营收')}"
                                           f"-{yc(t,1)}{r}*{wc('应付周转天数 DPO')}/365"
                                           f"-{yc(t,0)}{r}*{wc('其他流动负债 / 营收')}")
-                    w[f"{yc(t,10)}{r}"] = (f"={yc(t,2)}{r}*(1-{A}!$E${TXR+t-1})"
+                    lo, ba = nol.cells(t, *(lambda k, c=c: f"{yc(k,c)}{r}" for c in (2, 11, 12)), NOL)
+                    w[f"{yc(t,11)}{r}"] = "=" + lo; w[f"{yc(t,12)}{r}"] = "=" + ba
+                    w[f"{yc(t,10)}{r}"] = (f"={yc(t,2)}{r}-{yc(t,12)}{r}*{A}!$E${TXR+t-1}"
                                            f"+{yc(t,3)}{r}+{yc(t,6)}{r}"
                                            f"-{yc(t,4)}{r}-({yc(t,9)}{r}-{p_nwc})")
                     for k in range(W_):

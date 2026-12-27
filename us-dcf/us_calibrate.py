@@ -14,6 +14,7 @@ import datetime as dt
 import numpy as np, pandas as pd
 import equity_method
 import input_checks
+import nol
 import opening
 import us_data as D
 import us_rates as R_
@@ -77,6 +78,7 @@ def _fade(g0: float, g_term: float, n: int, fade_n: int | None = None) -> list[f
 G_RANGE = (-0.75, 2.0)   # 年初至今同比的合理范围（用户决定，2026-10-19）
 
 
+FADE = 0.9          # 首年未公布季度：最近一季同比逐季打的折（历史检验后定，2026-12-27）
 ONE_OFF_PP = 0.05   # 去年同季一次性项目的识别阈值（毛利率相差 5 个百分点，2026-12-02）
 
 
@@ -102,19 +104,26 @@ def one_off_quarters(prev_rev, prev_cogs, cur_rev, cur_cogs) -> list[dict]:
     return out
 
 
-def quarterly_estimate(prev_rev, prev_cogs, cur_rev, cur_cogs, day_factor: float = 1.0) -> tuple[dict | None, str]:
+def quarterly_estimate(prev_rev, prev_cogs, cur_rev, cur_cogs, day_factor: float = 1.0, *,
+                       ytd: bool = False, fade: float | None = None) -> tuple[dict | None, str]:
     """首个预测年按季度估算。返回 (估算, 不锚定的原因)；能估算时原因为空串。
 
     **规则只在这里定义一份**：工作簿第三小节用活公式实现同一规则，us_verify
     独立重算，ir-agent 只读本函数写进中期块的结果。
 
     - 已公布的季度用实际；
-    - 未公布的季度 = 去年同季 × (1 + 本年已公布季度的年初至今同比)，营收与营业
-      成本**各用各的同比**（保留各自的季节性）；
-    - 首年三档相同：它是实际 + 机械外推，不是判断，情景分化从第 2 年开始；
-    - **去年同季有一次性项目**（`one_off_quarters`，2026-12-02）：营收照旧按同比外推，未公布季度的
-      营业成本改为「该季估算营收 ×（1 − 本年已公布季度合计毛利率）」—— 去年同季的减值、核销会让成本
-      同比失真（NVDA 2026-11：锚定 78.27%，改后 74.96%）。`cogs_mode` 记 "yoy" / "ytd_gm"。
+    - 未公布的季度 = 去年同季 × (1 + **最近一季同比** × `FADE` 的 j 次方)，j 是离最近一季的季数，营收与营业
+      成本**各用各的同比**（保留各自的季节性）。最近一季比年初至今合计更能反映现在（周期反转、新品放量、
+      并购并表），打折是因为高增速通常回落、深跌通常收窄；
+    - **去年同季有一次性项目**（`one_off_quarters`，2026-12-02）：未公布季度的营业成本改为「该季估算营收 ×
+      （1 − 本年已公布季度合计毛利率）」—— 去年同季的减值、核销会让成本同比失真。`cogs_mode` 记
+      "yoy" / "ytd_gm"；
+    - 首年三档相同：它是实际 + 机械外推，不是判断，情景分化从第 2 年开始。
+
+    2026-12-27 起用最近一季的同比。此前用年初至今同比（`ytd=True` 仍可算，旧工作簿的核对与并排对照用）。
+    依据是历史检验（scripts/first_year_check.py，35 家美股 391 个年度、30 家 A 股 446 个年度）：已公布 1、2、3
+    季时，全年营收的平均误差美股 7.5%、4.5%、2.5% 降到 6.8%、3.9%、2.2%，A 股 14.3%、9.7%、5.8% 降到
+    12.7%、8.9%、5.5%。营业成本一律按已公布季度毛利率算的做法也试过，A 股毛利率没有变准，没有采用。
 
     取代此前的「已披露 ÷ 近几年同期占比（最小/均值/最大）」三档锚定（2026-10-18，
     用户决定）。旧规则对周期股失灵：牧原股份近 4 年上半年占比 0.355～0.530，用
@@ -125,7 +134,7 @@ def quarterly_estimate(prev_rev, prev_cogs, cur_rev, cur_cogs, day_factor: float
     - 本年没有已公布季度；去年任一季度、本年任一已公布季度缺数据；
     - 参与计算的任一季度不为正（终审 2026-10-19：报表追溯重述后「全年 − 前三季」
       可能为负，外推出负的季度营收）；
-    - 营收或营业成本的年初至今同比超出 `G_RANGE`（去年同季基数极小时同比可达
+    - 营收或营业成本的年初至今同比、最近一季同比超出 `G_RANGE`（去年同季基数极小时同比可达
       +9900%，全年营收凭空膨胀几十倍）。
 
     `day_factor`：未公布季度再乘的天数系数（`day_factor()`；默认 1，即不调整）。
@@ -145,23 +154,26 @@ def quarterly_estimate(prev_rev, prev_cogs, cur_rev, cur_cogs, day_factor: float
                     return None, f"{who} Q{i + 1} {item}缺失"
                 if x <= 0:
                     return None, f"{who} Q{i + 1} {item}不为正（{x:.2f} 百万美元）"
-    g_rev = sum(cur_rev) / sum(prev_rev[:k]) - 1
-    g_cogs = sum(cur_cogs) / sum(prev_cogs[:k]) - 1
+    ytd_rev, ytd_cogs = sum(cur_rev) / sum(prev_rev[:k]) - 1, sum(cur_cogs) / sum(prev_cogs[:k]) - 1
+    last_rev, last_cogs = cur_rev[-1] / prev_rev[k - 1] - 1, cur_cogs[-1] / prev_cogs[k - 1] - 1
+    g_rev, g_cogs = (ytd_rev, ytd_cogs) if ytd else (last_rev, last_cogs)
     lo, hi = G_RANGE
-    for item, g in (("营收", g_rev), ("营业成本", g_cogs)):
+    for item, g in (("营收年初至今", ytd_rev), ("营业成本年初至今", ytd_cogs)) if ytd else (
+            ("营收年初至今", ytd_rev), ("营业成本年初至今", ytd_cogs), ("营收最近一季", last_rev), ("营业成本最近一季", last_cogs)):
         if not lo <= g <= hi:
-            return None, (f"{item}年初至今同比 {g:+.1%} 超出 {lo:.0%}～+{hi:.0%} 的合理范围"
+            return None, (f"{item}同比 {g:+.1%} 超出 {lo:.0%}～+{hi:.0%} 的合理范围"
                           "（去年同季基数过小或数据异常）")
-    est_rev = list(cur_rev) + [x * (1 + g_rev) * day_factor for x in prev_rev[k:]]
+    fade = 1.0 if ytd else FADE if fade is None else fade
+    est_rev = list(cur_rev) + [x * (1 + g_rev * fade ** j) * day_factor for j, x in enumerate(prev_rev[k:], 1)]
     one_off = one_off_quarters(prev_rev, prev_cogs, cur_rev, cur_cogs)
     gm_ytd = _gm(cur_rev, cur_cogs)
     if one_off:
         est_cogs = list(cur_cogs) + [r * (1 - gm_ytd) for r in est_rev[k:]]
     else:
-        est_cogs = list(cur_cogs) + [x * (1 + g_cogs) * day_factor for x in prev_cogs[k:]]
+        est_cogs = list(cur_cogs) + [x * (1 + g_cogs * fade ** j) * day_factor for j, x in enumerate(prev_cogs[k:], 1)]
     return dict(k=k, g_rev=g_rev, g_cogs=g_cogs, est_rev=est_rev, est_cogs=est_cogs,
                 fy_rev=sum(est_rev), fy_cogs=sum(est_cogs),
-                cogs_mode="ytd_gm" if one_off else "yoy", one_off=one_off, gm_ytd=gm_ytd), ""
+                cogs_mode="ytd_gm" if one_off else "yoy", one_off=one_off, gm_ytd=gm_ytd, fade=fade), ""
 
 
 
@@ -172,7 +184,7 @@ def cogs_mode_note(it: dict) -> str:
     """工作簿「营业成本外推方式」行的 F 列说明（建表与 agent 说明共用一个口径）。"""
     one_off = it.get("one_off") or []
     if not one_off:
-        return "按年初至今同比（去年参与同比的季度里没有偏离 5 个百分点以上的一次性项目）"
+        return "按营业成本自己的最近一季同比（去年参与比较的季度里没有偏离 5 个百分点以上的一次性项目）"
     why = "；".join(f"去年第 {o['q']} 季毛利率 {o['gm']:.2%}，其余三季 {o['rest_gm']:.2%}，"
                    f"本年同季 {o['cur_gm']:.2%}，判为一次性项目" for o in one_off)
     return f"{why}：未公布季度营业成本 = 营收 ×（1 − 本年已公布季度毛利率 {it['gm_ytd']:.2%}）"
@@ -193,17 +205,17 @@ def anchor_interim(itm: dict | None, enabled: bool = True) -> tuple[dict | None,
     if not qe:
         return {**itm, "fy_rev": None, "fy_cogs": None}, why
     out = {**itm, **{k: qe[k] for k in _EST}}
-    out["days"], out["latest_quarter"] = _day_view(itm, qe), _latest_quarter(itm, qe)
+    out["days"], out["ytd"] = _day_view(itm, qe), _ytd_view(itm)
     return out, None
 
 
-_EST = ("k", "g_rev", "g_cogs", "est_rev", "est_cogs", "fy_rev", "fy_cogs", "cogs_mode", "one_off", "gm_ytd")
+_EST = ("k", "g_rev", "g_cogs", "est_rev", "est_cogs", "fy_rev", "fy_cogs", "cogs_mode", "one_off", "gm_ytd", "fade")
 DAY_TOL = 4                                    # 天数差到这么多才提示
 
 
 def day_factor(d: dict) -> float:
-    """未公布季度的天数系数：把「总额同比」换成「每天同比」，再乘上未公布季度自己的天数变化。"""
-    return (sum(d["prev"]) / sum(d["cur"])) * (d["cur_rem"] / d["prev_rem"])
+    """未公布季度的天数系数：把最近一季的「总额同比」换成「每天同比」，再乘上未公布季度自己的天数变化。"""
+    return (d["prev"][-1] / d["cur"][-1]) * (d["cur_rem"] / d["prev_rem"])
 
 
 def _day_view(itm: dict, qe: dict) -> dict | None:
@@ -222,11 +234,10 @@ def _day_view(itm: dict, qe: dict) -> dict | None:
             "growth_now": qe["fy_rev"] / base - 1, "gm_now": 1 - qe["fy_cogs"] / qe["fy_rev"], "used": False}
 
 
-def _latest_quarter(itm: dict, qe: dict) -> dict | None:
-    """其余季度改按最近一季同比外推时的首年增速。只作对照，没有开关。"""
-    k = qe["k"]
-    g = itm["q_cur_rev"][k - 1] / itm["q_prev_rev"][k - 1] - 1
-    return {"yoy": g, "growth": (sum(itm["q_cur_rev"]) + sum(itm["q_prev_rev"][k:]) * (1 + g)) / sum(itm["q_prev_rev"]) - 1}
+def _ytd_view(itm: dict) -> dict | None:
+    """其余季度改按年初至今同比外推（2026-12-27 之前的规则）时的首年增速。只作对照，没有开关。"""
+    q, _ = quarterly_estimate(itm["q_prev_rev"], itm["q_prev_cogs"], itm["q_cur_rev"], itm["q_cur_cogs"], ytd=True)
+    return q and {"yoy": q["g_rev"], "growth": q["fy_rev"] / sum(itm["q_prev_rev"]) - 1}
 
 
 def adopt_days(itm: dict | None) -> dict | None:
@@ -513,7 +524,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
         stmts=dict(income=inc, balance=bal, cashflow=cfs, shares=shr),
         open=o, commit=opening.commitments(g, last),
         gen=dict(rd=round(rd, 5), sga=round(sga, 5), other_op=round(resid, 5),
-                 tax=round(taxr, 4), tax_note=tax_note, ppe_rev=round(ppe_rev, 5), mi_share=round(mi_share, 5),
+                 tax=round(taxr, 4), tax_note=tax_note, nol=nol.opening_us(g, last, _safe(inc, "经营利润", last) or 0.0, .25), ppe_rev=round(ppe_rev, 5), mi_share=round(mi_share, 5),
                  dso=round(dso, 1), dio=round(dio, 1), dpo=round(dpo, 1),
                  ocap=round(ocap, 5), oclp=round(oclp, 5),
                  deprate=round(deprate, 4), amort=round(amort, 5),

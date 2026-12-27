@@ -17,6 +17,7 @@ import numpy as np
 from openpyxl import load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter as CL
+import nol
 
 SHEET = "9_MonteCarlo"
 NAVY="1F4E79"; LBLUE="D9E1F2"; GREY="F2F2F2"; YEL="FFF2CC"; ORG="FCE4D6"
@@ -149,6 +150,7 @@ def simulate(inp: dict, P: dict) -> dict:
     MY = D["期中折现开关（1=是 0=否）"]
     pv = np.zeros(n); cum = np.ones(n); fcff1 = None; ebit = None; nwc = nwc_prev
     yr0 = F["增发到账年份序号（1=首个预测年）"]
+    owed = nol.Pool(G, inp.get("ver", 1) >= nol.VERSION)
     for t in range(ny):
         if anchored and t == 0:
             rev = np.full(n, o["基期营业收入"] * (1 + g_live[0]))
@@ -173,7 +175,7 @@ def simulate(inp: dict, P: dict) -> dict:
         nwc = (rev * wc("应收周转天数 DSO") / 365 + cogs * wc("存货周转天数 DIO") / 365
                + rev * wc("其他流动资产 / 营收") - cogs * wc("应付周转天数 DPO") / 365
                - rev * wc("其他流动负债 / 营收"))
-        fcff = (ebit * (1 - ty) + dep + amt + sbc_on * rev * sb_live[t]
+        fcff = (ebit - owed.tax(ebit, ty) + dep + amt + sbc_on * rev * sb_live[t]
                 - capex - (nwc - nwc_prev))
         nwc_prev = nwc
         if t == 0:

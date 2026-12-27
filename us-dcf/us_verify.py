@@ -15,6 +15,7 @@ import numpy as np
 import re
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter as CL
+import nol
 
 TOL = 1e-6
 SBC_SW = "SBC 加回开关（0=费用化 1=加回）"
@@ -233,6 +234,8 @@ def read_inputs(path: str, wb=None, k=None) -> dict:
     except KeyError:
         dcf["期间已付分红与回购"] = None
 
+    if ver >= nol.VERSION:
+        gen.update({k: float(g(k)) for k in (nol.OPENING, nol.CAP, nol.YEARS)})
     if ver >= 2:
         o.update({k: float(g(k)) for k in ("有限年限无形资产（可摊销部分）", "基期营业成本", "年末到季报日（年）", "桥：现金与短期投资",
                                            "桥：有息负债", "桥：少数股东权益", "桥：夹层权益")})
@@ -275,7 +278,7 @@ def read_inputs(path: str, wb=None, k=None) -> dict:
         sw = None
     if sw is not None:
         # 首年锚定：读出各季**输入**，用与建表同一条规则函数独立重算（不读工作簿的公式结果）
-        from us_build import DAYS_ROWS, DAYS_SW
+        from us_build import DAYS_ROWS, DAYS_SW, FADE_LBL
         from us_calibrate import quarterly_estimate
 
         def quarters(who, name, n):
@@ -295,7 +298,9 @@ def read_inputs(path: str, wb=None, k=None) -> dict:
                 fac = (p0 / c0) * (c1 / p1)
         except KeyError:
             pass
-        q, _why = quarterly_estimate(prev_r, prev_c, cur_r, cur_c, fac)
+        # 没有「同比逐季折扣」行 = 2026-12-27 之前生成的工作簿，按当时的规则（年初至今同比）重算
+        fade = opt(FADE_LBL)
+        q, _why = quarterly_estimate(prev_r, prev_c, cur_r, cur_c, fac, ytd=fade is None, fade=fade)
         if q:
             # #2a（2026-12-02）：营业成本外推方式。读不到方式行 = 之前生成的工作簿（当时只有同比外推），
             # 按同比重算；读得到就用重算结果，并与格子比对（verify 报不一致）。
@@ -337,7 +342,7 @@ def live_paths(inp: dict) -> dict:
     """逐年真正生效的路径：`expand_paths` 加上首年锚定。"""
     full = expand_paths(inp); it = inp.get("it")
     if it and it["sw"] == 1 and it.get("fy_rev"):
-        # 锚定：首年生效增速/毛利率由已披露季度按年初至今同比外推（与「1_Assumptions」生效值列一致）
+        # 锚定：首年生效增速/毛利率由已披露季度外推（与「1_Assumptions」生效值列一致）
         full["growth"] = [it["fy_rev"] / inp["o"]["基期营业收入"] - 1] + list(full["growth"][1:])
         full["gm"] = [1 - it["fy_cogs"] / it["fy_rev"]] + list(full["gm"][1:])
         for k in ("rd", "sga", "oth", "capex"):
@@ -421,6 +426,8 @@ def recompute(inp: dict):
     full = live_paths(inp)
     growth, gmp, oth = full["growth"], full["gm"], full["oth"]
     keep = src["商誉与无形资产"] - src["有限年限无形资产（可摊销部分）"] if v2 else None      # 商誉等不摊销的部分
+    by_law = inp.get("ver", 1) >= nol.VERSION
+    owed, owed_op = nol.Pool(G, by_law), nol.Pool(G, by_law)          # 报表利润、营业利润各记各的亏损
     for i in range(ny):
         rev = rev * (1 + growth[i]); cogs = rev * (1 - gmp[i])
         gp = rev - cogs; t = full["tax"][i]
@@ -430,7 +437,7 @@ def recompute(inp: dict):
         ie = (o["std"] + o["cur"] + o["ltd"]) * G["有息负债利率"]
         ii = (o["cash"] + o["sti"]) * G["现金收益率"]
         pbt = ebit - ie + ii
-        tax = pbt * t; ni = pbt - tax
+        tax = float(owed.tax(pbt, t)); ni = pbt - tax
         mi = ni * G["少数股东损益占比"]; nip = ni - mi
         sbc = rev * full["sbc"][i]
         ar = rev * wc_ratio(inp, "应收周转天数 DSO", i + 1) / 365
@@ -471,7 +478,7 @@ def recompute(inp: dict):
         # 研发资本滚动（报表外）：摊销 = 上期资本 / 年限；资本 = 上期 + 本期研发 − 摊销
         rd_am = o["rda"] / D["研发摊销年限（年）"] if D["研发摊销年限（年）"] else 0.0
         rda = o["rda"] + rd - rd_am
-        fcff = (ebit * (1 - t) + dep + amt
+        fcff = (ebit - float(owed_op.tax(ebit, t)) + dep + amt
                 + (sbc if D[SBC_SW] == 1 else 0.0)
                 + capex + dwc)
         rows.append(dict(rev=rev, cogs=cogs, gp=gp, ebit=ebit, pbt=pbt, tax=tax, ni=ni,

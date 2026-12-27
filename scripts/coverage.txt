@@ -1,0 +1,41 @@
+# 代码 预期（能 / 不能） 说明。选的是报表写法差别大的公司，不是推荐名单
+ABNB 能
+ASML 不能  # 20-F，没有可用的结构化报表
+BA 能
+BABA 不能  # 20-F
+CAT 能
+CCL 能
+CME 不能  # 交易所
+COST 能
+CRWV 能
+DAL 能
+DE 不能  # 自带金融子公司
+DHI 能
+DIS 能
+F 不能  # 自带金融子公司，有息负债对不上
+FCX 能
+GE 不能  # 分拆后科目不全
+GS 不能  # 投行
+HD 能
+HTZ 不能  # 租车
+JPM 不能  # 银行
+LLY 能
+MCD 能
+MCK 能
+MRNA 能
+NEE 能
+NFLX 能
+O 不能  # 房地产信托
+PGR 不能  # 保险
+RIVN 能
+SNOW 能
+SPG 不能  # 房地产信托
+T 能
+TSLA 能
+TSM 不能  # 20-F
+UBER 能
+UNH 不能  # 医疗保险
+V 能
+VKTX 不能  # 还没有收入
+WMT 能
+XOM 能

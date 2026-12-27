@@ -4,7 +4,7 @@ import us_calibrate as C
 
 
 def test_规则_已公布季度用实际_其余按年初至今同比外推():
-    q, why = C.quarterly_estimate([100, 110, 120, 130], [60, 66, 72, 78], [110, 121], [63, 69])
+    q, why = C.quarterly_estimate([100, 110, 120, 130], [60, 66, 72, 78], [110, 121], [63, 69], ytd=True)
     assert why == "" and q["k"] == 2
     assert q["g_rev"] == pytest.approx(0.1)
     assert q["fy_rev"] == pytest.approx(110 + 121 + 120 * 1.1 + 130 * 1.1)
@@ -160,7 +160,7 @@ def test_一次性项目阈值是五个百分点():
 
 
 def test_去年同季有一次性项目时成本按本年已公布毛利率外推():
-    q, why = C.quarterly_estimate(NV["pr"], NV["pc"], NV["cr"], NV["cc"])
+    q, why = C.quarterly_estimate(NV["pr"], NV["pc"], NV["cr"], NV["cc"], ytd=True)
     assert why == "" and q["cogs_mode"] == "ytd_gm"
     assert [o["q"] for o in q["one_off"]] == [1]
     assert q["one_off"][0]["gm"] == pytest.approx(0.605238, abs=1e-6)
@@ -173,28 +173,28 @@ def test_去年同季有一次性项目时成本按本年已公布毛利率外�
 
 @pytest.mark.parametrize("case", HIST_CASES, ids=[c["name"] for c in HIST_CASES])
 def test_历史五家不触发且结果逐位不变(case):
-    q, _ = C.quarterly_estimate(case["pr"], case["pc"], case["cr"], case["cc"])
+    q, _ = C.quarterly_estimate(case["pr"], case["pc"], case["cr"], case["cc"], ytd=True)
     assert q["cogs_mode"] == "yoy" and q["one_off"] == []
     assert (q["fy_rev"], q["fy_cogs"]) == (case["fy_rev"], case["fy_cogs"])
 
 
 def test_强季节性_本年同季同样偏离时不触发():
     pr, pc = [100, 100, 100, 100], [40, 60, 60, 60]                 # 去年 Q1 60%，其余 40%
-    q, _ = C.quarterly_estimate(pr, pc, [110], [45])                # 本年 Q1 59%：同样偏离
+    q, _ = C.quarterly_estimate(pr, pc, [110], [45], ytd=True)                # 本年 Q1 59%：同样偏离
     assert q["cogs_mode"] == "yoy" and q["one_off"] == []
 
 
 @pytest.mark.parametrize("k", [1, 3])
 def test_k为1和3时识别照常(k):
     pr, pc = [100, 100, 100, 100], [50, 30, 30, 30]                 # 去年 Q1 50%，其余 70%
-    q, _ = C.quarterly_estimate(pr, pc, [120] * k, [36] * k)        # 本年各季 70%
+    q, _ = C.quarterly_estimate(pr, pc, [120] * k, [36] * k, ytd=True)        # 本年各季 70%
     assert q["cogs_mode"] == "ytd_gm" and [o["q"] for o in q["one_off"]] == [1]
     assert 1 - q["fy_cogs"] / q["fy_rev"] == pytest.approx(0.70)
 
 
 def test_只检查参与同比的季度_去年未公布季度的偏离不触发():
     pr, pc = [100, 100, 100, 100], [30, 30, 30, 50]                 # 去年 Q4 50%，其余 70%
-    q, _ = C.quarterly_estimate(pr, pc, [120, 120], [36, 36])
+    q, _ = C.quarterly_estimate(pr, pc, [120, 120], [36, 36], ytd=True)
     assert q["cogs_mode"] == "yoy"
 
 
@@ -206,7 +206,7 @@ def test_中期块带上外推方式与一次性项目():
 
 
 # ---- #2a（2026-12-02）：工作簿方式行 + IF 公式 + 验算独立识别 ----
-US_MODE_LBL = "营业成本外推方式（0=按年初至今同比 1=按本年已公布季度毛利率）"
+US_MODE_LBL = "营业成本外推方式（0=按营业成本最近一季同比 1=按本年已公布季度毛利率）"
 
 
 def _cal_nv():
@@ -261,11 +261,13 @@ def test_美股旧工作簿没有方式行时按同比验算不报错(tmp_path):
     path = _build(tmp_path, cal)
     wb = load_workbook(path)
     a = wb["1_Assumptions"]
-    a.cell(_rows(a)[US_MODE_LBL], 1).value = None
+    import us_build as B
+    a.cell(_rows(a)[US_MODE_LBL], 1).value = a.cell(_rows(a)[B.FADE_LBL], 1).value = None    # 2026-12-02 之前的样子
     wb.save(path)
     it = V.read_inputs(path)["it"]
     assert it["cogs_mode"] == 0
-    assert it["fy_cogs"] == pytest.approx(cal["interim"]["fy_cogs"], rel=1e-9)
+    aapl = HIST_CASES[-1]                                                                    # 旧规则当时的结果
+    assert (it["fy_rev"], it["fy_cogs"]) == pytest.approx((aapl["fy_rev"], aapl["fy_cogs"]), rel=1e-9)
 
 
 # ---- #2b（2026-12-02）：业绩 8-K 已发、10-Q 未申报的季度用新闻稿实际值 ----
@@ -383,8 +385,28 @@ def test_美股方式行被清空时验算报出而不崩溃(tmp_path):
 
 
 def test_美股第三节标题随外推方式变化(tmp_path):
-    """NVDA-1202 实跑：方式 = 1 时标题仍写「其余季度按年初至今同比外推」，与方式行对不上。"""
     from openpyxl import load_workbook
     ws = load_workbook(_build(tmp_path, _cal_nv()))["1_Assumptions"]
     t = next(str(c.value) for c in ws["A"] if c.value and str(c.value).startswith("三、锚定"))
     assert "营业成本按本年已公布季度毛利率外推" in t and "一次性项目" in t
+
+
+# ── 现行规则（2026-12-27）：营收与营业成本各按最近一季同比，逐季打九折 ──
+def test_现行规则_最近一季同比逐季打折_营收与成本各用各的():
+    q, why = C.quarterly_estimate([100, 110, 120, 130], [60, 66, 72, 78], [110, 132], [66, 72.6])
+    assert why == "" and q["fade"] == C.FADE == 0.9 and q["cogs_mode"] == "yoy"
+    assert (q["g_rev"], q["g_cogs"]) == pytest.approx((0.2, 0.1))
+    assert q["est_rev"] == pytest.approx([110, 132, 120 * 1.18, 130 * 1.162])
+    assert q["est_cogs"] == pytest.approx([66, 72.6, 72 * 1.09, 78 * 1.081])
+
+
+def test_现行规则_周期反转时跟着最近一季走():
+    pr, pc = [100] * 4, [70] * 4
+    now, _ = C.quarterly_estimate(pr, pc, [70, 130], [49, 91])            # 第 1 季 −30%，第 2 季 +30%
+    old, _ = C.quarterly_estimate(pr, pc, [70, 130], [49, 91], ytd=True)
+    assert old["fy_rev"] == pytest.approx(400) and now["fy_rev"] == pytest.approx(200 + 127 + 124.3)
+
+
+def test_现行规则_最近一季同比过大时不锚定():
+    q, why = C.quarterly_estimate([100, 10, 100, 100], [50, 5, 50, 50], [100, 100], [50, 50])
+    assert q is None and "营收最近一季同比 +900.0% 超出" in why
