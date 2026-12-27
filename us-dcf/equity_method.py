@@ -72,7 +72,7 @@ def add_value(gaap: dict) -> dict:
 _PRETAX = ("IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",)
 _EBIT, _OTHER = ("OperatingIncomeLoss",), ("OtherNonoperatingIncomeExpense",)
 _INT, _INT_INCOME = ("InterestExpense", "InterestExpenseDebt", "InterestExpenseNonoperating"), ("InvestmentIncomeInterest",)
-_REV = ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
+_REV = ("_RevenueTotal", "RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
         "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet")
 _COGS = ("CostOfGoodsAndServicesSold", "CostOfRevenue", "CostOfGoodsSold", "CostOfServices")
 _RD = ("ResearchAndDevelopmentExpense", "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost",

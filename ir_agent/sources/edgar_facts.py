@@ -39,16 +39,19 @@ CI = _load_shared("current_investments")
 DT = _load_shared("debt_tags")
 EM = _load_shared("equity_method")
 RT = _load_shared("rd_tags")
+IT = _load_shared("income_tags")
 
 FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A")
 MONEY_UNIT, CURRENCY, SHARE_UNIT = "美元", "USD", "股"
 
 # 账本键 → 候选标签（按优先序）。来自 us-dcf TAGS_IS / TAGS_BS / TAGS_CF / TAGS_SHARES。
 _DURATION: dict[str, tuple[str, ...]] = {
-    "revenue": ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
+    # 首选：合同收入与总收入并存时的总收入（us-dcf/income_tags）
+    "revenue": (IT.REVENUE, "RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
+                "RegulatedAndUnregulatedOperatingRevenue",
                 "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"),
     "cost_of_revenue": ("CostOfGoodsAndServicesSold", "CostOfRevenue", "CostOfGoodsSold",
-                        "CostOfServices"),
+                        "CostOfServices", IT.COST),
     # 公司自报的毛利：勾稽「毛利 = 营业收入 − 营业成本」用它做独立核对
     "gross_profit": ("GrossProfit",),
     "rd_expense": ("ResearchAndDevelopmentExpense",
@@ -57,9 +60,10 @@ _DURATION: dict[str, tuple[str, ...]] = {
     "sga_expense": ("SellingGeneralAndAdministrativeExpense",),
     "selling_expense": ("SellingAndMarketingExpense",),
     "admin_expense": ("GeneralAndAdministrativeExpense",),
-    "operating_profit": ("OperatingIncomeLoss",),
+    "operating_profit": ("OperatingIncomeLoss", IT.EBIT),
     # 不收 InterestIncomeExpenseNet：那是净额，利息收入为正，与「利息支出」符号相反
-    "interest_expense_fe": ("InterestExpense", "InterestExpenseDebt", "InterestExpenseNonoperating"),
+    "interest_expense_fe": ("InterestExpense", "InterestExpenseDebt", "InterestExpenseNonoperating",
+                            "InterestExpenseOperating"),
     "total_profit": (
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"),
@@ -70,9 +74,7 @@ _DURATION: dict[str, tuple[str, ...]] = {
     "net_profit_attr_parent": ("NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic"),
     "cf_operating": ("NetCashProvidedByUsedInOperatingActivities",
                      "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"),
-    "capex": ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets",
-              "PaymentsToAcquirePropertyPlantAndEquipmentAndIntangibleAssets",
-              "PaymentsForCapitalImprovements"),
+    "capex": (*IT.CAPEX_TAGS, IT.CAPEX),
     "sbc": ("ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"),
     "buyback": ("PaymentsForRepurchaseOfCommonStock",),
     "dividends_paid": ("PaymentsOfDividendsCommonStock", "PaymentsOfDividends"),
@@ -130,7 +132,7 @@ _SHARES_DURATION: dict[str, tuple[str, ...]] = {
 # 折旧摊销: 有合计就只记合计（记在 depreciation_fixed_asset），否则记分项 ——
 # aggregates.DA_PARTS 会把这几个键加总，两种都记就重复。MSFT / GOOGL 只报分项（us-dcf 实测）。
 _DA_TOTAL = ("DepreciationDepletionAndAmortization", "DepreciationAmortizationAndAccretionNet",
-             "DepreciationAndAmortization")
+             "DepreciationAndAmortization", "OtherDepreciationAndAmortization")
 _DA_PARTS: dict[str, tuple[str, ...]] = {
     "depreciation_fixed_asset": ("Depreciation",),
     "amortization_intangible": ("AmortizationOfIntangibleAssets",),
@@ -218,7 +220,12 @@ def _cover_page_shares(dei: dict, source_id: str) -> list[Fact]:
 def parse_companyfacts(doc: dict, fye_mmdd: str, source_id: str,
                        notes: list[str] | None = None) -> list[Fact]:
     notes = notes if notes is not None else []
-    gaap = RT.prefer_standard(EM.add_value(DT.add_debt(CI.add_tied(doc.get("facts", {}).get("us-gaap", {})))))
+    gaap = IT.add_income(RT.prefer_standard(EM.add_value(DT.add_debt(CI.add_tied(doc.get("facts", {}).get("us-gaap", {}))))))
+    fy_ends = [x["end"] for x in gaap.get(IT.REVENUE, {}).get("units", {}).get("USD", []) if x["form"].startswith("10-K")]
+    if fy_ends:
+        notes += [f"取数口径@{max(fy_ends)}：{n}" for n in IT.notes_for(gaap, max(fy_ends))]
+        # 营收已由 income_tags 逐期选好；哪一期取自哪个标签，仍按原规则留说明
+        _pick(gaap, "revenue", _DURATION["revenue"][1:], "USD", True, fye_mmdd, notes)
     debt_ends = [x["end"] for x in gaap.get(DT.LONG, {}).get("units", {}).get("USD", [])]
     if debt_ends:
         notes += [f"有息负债@{max(debt_ends)}：{n}" for n in DT.notes_for(gaap, max(debt_ends))]

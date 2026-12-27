@@ -330,7 +330,7 @@ def calibrate(symbol: str, nyears: int = 5, fade_years: int | None = None, *,
     """
     meta = meta if meta is not None else D.resolve(symbol)   # 注入时不再直连 SEC
     D.assert_non_financial(meta)
-    g = D.rd_tags.prefer_standard(facts if facts is not None else D.facts(meta["cik"]))
+    g = D.prepare(facts if facts is not None else D.facts(meta["cik"]))
     st = stmts if stmts is not None else D.statements(g, meta["ticker"], HIST_YEARS, splits=splits)
     inc, bal, cfs, shr = st["income"], st["balance"], st["cashflow"], st["shares"]
     ends = st["ends"]

@@ -20,6 +20,7 @@ import numpy as np, pandas as pd
 import current_investments
 import debt_tags
 import equity_method
+import income_tags
 import private_equity
 import rd_tags
 
@@ -240,19 +241,20 @@ def split_history(ticker: str) -> list[tuple[str, float]]:
 # ============================================================
 # 每项给一条【优先序标签链】。顺序即优先级：越靠前越贴近想要的口径。
 TAGS_IS = {
-    "营业收入": ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
+    "营业收入": [income_tags.REVENUE, "RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
+                 "RegulatedAndUnregulatedOperatingRevenue",
                  "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"],
-    "营业成本": ["CostOfGoodsAndServicesSold", "CostOfRevenue", "CostOfGoodsSold", "CostOfServices"],
+    "营业成本": ["CostOfGoodsAndServicesSold", "CostOfRevenue", "CostOfGoodsSold", "CostOfServices", income_tags.COST],
     "研发费用": ["ResearchAndDevelopmentExpense",
                  "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost",
                  "ResearchAndDevelopmentExpenseSoftwareExcludingAcquiredInProcessCost"],
     "销售及管理费用": ["SellingGeneralAndAdministrativeExpense"],
     "销售费用": ["SellingAndMarketingExpense"],
     "管理费用": ["GeneralAndAdministrativeExpense"],
-    "经营利润": ["OperatingIncomeLoss"],
+    "经营利润": ["OperatingIncomeLoss", income_tags.EBIT],
     # ADBE / NVDA / TSLA 近年的利息只报在 InterestExpenseNonoperating
     "利息支出": ["InterestExpense", "InterestExpenseDebt", "InterestExpenseNonoperating",
-                 "InterestIncomeExpenseNet"],
+                 "InterestExpenseOperating", "InterestIncomeExpenseNet"],
     "利息及投资收益": ["InvestmentIncomeInterest", "InterestAndDividendIncomeOperating"],
     "其他损益净额": ["OtherNonoperatingIncomeExpense", "NonoperatingIncomeExpense"],
     "税前利润": ["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
@@ -263,7 +265,7 @@ TAGS_IS = {
     "归母净利润": ["NetIncomeLoss"],
 }
 # 利息支出的毛额标签（不含净额 InterestIncomeExpenseNet，那是利息收入减支出）：输入检查用
-INTEREST_GROSS = ["InterestExpense", "InterestExpenseDebt", "InterestExpenseNonoperating"]
+INTEREST_GROSS = ["InterestExpense", "InterestExpenseDebt", "InterestExpenseNonoperating", "InterestExpenseOperating"]
 TAGS_BS = {   # 时点数
     # INTC 2021–2023 只申报含受限资金的口径（受限部分很小，可接受）
     "现金及等价物": ["CashAndCashEquivalentsAtCarryingValue",
@@ -282,7 +284,8 @@ TAGS_BS = {   # 时点数
     # 少这一条，2,466 亿美元会被「其他非流动资产」倒挤吸收，而平衡校验照样是 0。
     "固定资产净额": ["PropertyPlantAndEquipmentNet",
                      "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAfterAccumulatedDepreciationAndAmortization",
-                     "PropertyPlantAndEquipmentNetExcludingFinanceLeaseRightOfUseAsset"],
+                     "PropertyPlantAndEquipmentNetExcludingFinanceLeaseRightOfUseAsset",
+                     "PropertyPlantAndEquipmentExcludingLessorAssetUnderOperatingLeaseAfterAccumulatedDepreciation"],
     "经营租赁使用权资产": ["OperatingLeaseRightOfUseAsset"],
     "长期投资": ["LongTermInvestments", "MarketableSecuritiesNoncurrent",
                  "AvailableForSaleSecuritiesDebtSecuritiesNoncurrent",
@@ -323,15 +326,12 @@ TAGS_CF = {
     # 只标 Depreciation（纯固定资产折旧）+ 另行单标无形摊销与融资租赁摊销。
     # 若把 Depreciation 当作合计用，MSFT FY2025 会少算 122 亿美元（−35.6%，交叉校验当场抓出）。
     "折旧摊销合计": ["DepreciationDepletionAndAmortization", "DepreciationAmortizationAndAccretionNet",
-                     "DepreciationAndAmortization"],
+                     "DepreciationAndAmortization", "OtherDepreciationAndAmortization"],
     "折旧": ["Depreciation"],
     "无形摊销": ["AmortizationOfIntangibleAssets"],
     "融资租赁摊销": ["FinanceLeaseRightOfUseAssetAmortization"],
     "股份支付": ["ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"],
-    "资本开支": ["PaymentsToAcquirePropertyPlantAndEquipment",
-                 "PaymentsToAcquireProductiveAssets",
-                 "PaymentsToAcquirePropertyPlantAndEquipmentAndIntangibleAssets",
-                 "PaymentsForCapitalImprovements"],
+    "资本开支": [*income_tags.CAPEX_TAGS, income_tags.CAPEX],
     "回购": ["PaymentsForRepurchaseOfCommonStock"],
     "分红": ["PaymentsOfDividendsCommonStock", "PaymentsOfDividends", "PaymentsOfOrdinaryDividends"],
     "增发收款": ["ProceedsFromIssuanceOfCommonStock", "ProceedsFromStockPlans",
@@ -522,8 +522,44 @@ def _derive_da(cfs: pd.DataFrame, diag: dict, fmp_da: dict | None = None) -> Non
 
 
 # 关键科目：缺任何一个，估值链路都会静默走偏 —— 宁可不出模型，也不出错的模型。
-CRITICAL = ["营业收入", "营业成本", "经营利润", "净利润",
+# 资本开支、折旧摊销 2026-12-27 加入：此前取不到就按 0 进自由现金流（NextEra 五年资本开支全是 0，照样出值）。
+CRITICAL = ["营业收入", "营业成本", "经营利润", "净利润", "资本开支", "折旧摊销合计",
             "现金及等价物", "固定资产净额", "资产总计", "负债合计", "归母权益"]
+MIN_YEARS = 2                      # 新上市公司至少要有的完整财年
+LIQUID_ONLY = 0.80                 # 现金与投资占资产达到此数：没有申报固定资产就是没有
+LESSOR_MAX = 0.20                  # 对外出租的车辆、设备占资产达到此数：固定资产与资本开支都不完整
+
+
+def _refuse_lessor(g: dict, bal, ends: list[str]) -> None:
+    """租车、设备租赁公司的主要资产是出租中的车队，不在固定资产和资本开支这两行里。赫兹 2025：车队 125 亿美元，
+    固定资产只有 6 亿 —— 照通用模板算，自由现金流会漏掉每年买车的钱。"""
+    fleet = series(g, ["PropertySubjectToOrAvailableForOperatingLeaseNet"], duration=False).get(ends[-1]) or 0.0
+    ta = float(bal.at[ends[-1], "资产总计"]) if "资产总计" in bal.columns and pd.notna(bal.at[ends[-1], "资产总计"]) else 0.0
+    if ta and fleet >= LESSOR_MAX * ta:
+        raise DataError(f"对外出租的车辆或设备 {fleet:,.0f} 百万美元，占资产 {fleet / ta:.0%}。买卖这些资产的现金流不在"
+                        "资本开支一行里，本模型算不准这类租赁公司，不出估值。")
+
+
+def _no_ppe(bal, diag: dict) -> None:
+    """只有现金和投资的公司（研发阶段的药企）不申报固定资产：确认其余资产很小，才按 0。"""
+    if "固定资产净额" in bal.columns or "资产总计" not in bal.columns:
+        return
+    liquid = sum(bal[c].fillna(0.0) for c in ("现金及等价物", "短期投资", "长期投资") if c in bal.columns)
+    if (liquid >= LIQUID_ONLY * bal["资产总计"]).all():
+        bal["固定资产净额"] = 0.0
+        diag.setdefault("推导", []).append("公司没有申报固定资产，现金与投资占资产八成以上：按 0")
+
+
+def complete_ends(inc, bal, cfs, ends: list[str]) -> list[str]:
+    """去掉最早几个关键科目不全的财年（刚上市的公司年报只带两年资产负债表）；中间或最近缺期不去，由下面拒绝。"""
+    probe = bal.copy()
+    _derive_bs(probe, {})                       # 负债合计、归母权益可由小计推出，不算缺
+    frames = [inc, probe, cfs]
+    ok = lambda e: all(any(n in f.columns and pd.notna(f.at[e, n]) for f in frames) for n in CRITICAL)
+    k = len(ends)
+    while k > 0 and ok(ends[k - 1]):
+        k -= 1
+    return ends[k:] if len(ends) - k >= MIN_YEARS else ends
 
 
 def assert_complete(inc, bal, cfs, ends, diag) -> None:
@@ -546,17 +582,24 @@ def assert_complete(inc, bal, cfs, ends, diag) -> None:
             "print([t for t in g if '关键词' in t])\" 找到实际标签后补进 us_data.py 的 TAGS_* 链。")
 
 
+def prepare(g: dict) -> dict:
+    """各取数规则的合成标签一次加好；三表、首年锚定、权益桥都用这一份。"""
+    if income_tags.REVENUE in g:
+        return g
+    return income_tags.add_income(rd_tags.prefer_standard(debt_tags.add_debt(current_investments.add_tied(g))))
+
+
 def statements(g: dict, ticker: str, nyears: int = 5, splits: list | None = None) -> dict:
     """归一化三表。返回 DataFrame（行=期末日，列=科目，单位百万美元）+ 抽取诊断。
     splits 给定时不再自行取拆股记录（上游由 Tiingo 日线的 splitFactor 提取）。"""
     sp = splits if splits is not None else split_history(ticker)
-    g = rd_tags.prefer_standard(debt_tags.add_debt(current_investments.add_tied(g)))
+    g = prepare(g)
     rev = series(g, TAGS_IS["营业收入"])
     if not rev:
         raise DataError("取不到任何年度营业收入 —— 该公司可能不按 us-gaap 申报，或刚上市。")
     ends = sorted(rev)[-nyears:]
-    if len(ends) < 3:
-        raise DataError(f"仅有 {len(ends)} 个完整财年（需要至少 3 年）。上市时间可能不足。")
+    if len(ends) < MIN_YEARS:
+        raise DataError(f"仅有 {len(ends)} 个完整财年（需要至少 {MIN_YEARS} 年）。上市时间可能不足。")
 
     diag = {"缺失": [], "拆股": sp}
 
@@ -566,16 +609,28 @@ def statements(g: dict, ticker: str, nyears: int = 5, splits: list | None = None
             col = pick_series(g, tags, ends, duration, scale, splits, diag, name)
             if col is not None:
                 cols[name] = col
-        return pd.DataFrame(cols, index=ends)
+        # 一律转成小数：pandas 3 不让把数写进原来是 None 的整数列（嘉年华的折旧摊销，直接报错中断）
+        return pd.DataFrame(cols, index=ends).astype(float)
 
     for e in ends[-1:]:
         for n in debt_tags.notes_for(g, e):
             diag.setdefault("债务口径", []).append(f"{e} {n}")
+        for n in income_tags.notes_for(g, e):
+            diag.setdefault("取数口径", []).append(f"{e} {n}")
     inc = build(TAGS_IS, True)
     bal = build(TAGS_BS, False)
     cfs = build(TAGS_CF, True)
     _derive_da(cfs, diag, fmp_cashflow_da(ticker, ends))
     _fill_cogs_from_fmp(inc, ticker, ends, diag)
+    _no_ppe(bal, diag)
+    _refuse_lessor(g, bal, ends)
+    kept = complete_ends(inc, bal, cfs, ends)
+    if len(kept) < len(ends):
+        diag.setdefault("警告", []).append(
+            f"{'、'.join(e for e in ends if e not in kept)} 的报表不全，历史只用 {len(kept)} 年"
+            + ("；只有两年历史，趋势和平均值参考意义有限，请看宽估值区间" if len(kept) < 3 else ""))
+        ends = kept
+        inc, bal, cfs = inc.loc[ends].copy(), bal.loc[ends].copy(), cfs.loc[ends].copy()
     _restricted_cash(g, bal, ends, diag)           # 倒挤之前：扣掉的受限现金由倒挤吸收，恒等不变
     _derive_bs(bal, diag)                          # 内含小计推导 + 倒挤 + 异动警告
     em = equity_method.reclass(g, bal, ends)  # 倒挤之后：权益法持股移出投入资本
