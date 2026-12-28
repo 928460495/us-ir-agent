@@ -3,6 +3,9 @@
     # 旧产物目录没有写作输入：复制一份，重新建模并存下写作输入（要联网取数，不调模型）
     python scripts/rewrite_report.py freeze out/KO-1223-2 试跑/KO-固定 --approved-by 姓名
 
+    # 判断项是旧版本填的、缺几项时：加 --fill-old，缺的按当时的规则取近三年均值。只供对比写法，不能当研报用
+    python scripts/rewrite_report.py freeze out/KO-1223-2 试跑/KO-固定 --approved-by 姓名 --fill-old
+
     # 用固定的输入写一份研报（调用模型，花额度，所以必须加 --paid）；新旧写法各写一份
     python scripts/rewrite_report.py write 试跑/KO-固定 试跑/KO-旧写法 --flow single --paid
     python scripts/rewrite_report.py write 试跑/KO-固定 试跑/KO-新写法 --flow chapters --paid
@@ -56,7 +59,36 @@ def _no_model(*_a, **_k):
     raise RuntimeError("存写作输入这一步不该调用模型")
 
 
-def freeze(src: Path, dst: Path, approved_by: str, snapshots: str) -> Path:
+def fill_old(path: Path, r, as_of: date) -> list[str]:
+    """给旧判断项补上后来才要求的科目：三档同值，取近三年均值，就是那一版代码当时的算法。返回补了什么。
+
+    只改复制出来的那一份。正式流程不走这里：`full._require_opex` 仍要求重做第③步。"""
+    from ir_agent import assume, dcf, opex_judg as OJ
+    d = json.loads(path.read_text(encoding="utf-8"))
+    a, _ = assume.from_json(d, code=r.code)
+    lack = OJ.missing_items(a)
+    if not lack:
+        return []
+    judg = dcf.calibrate_only(r.code, as_of=as_of, ledger=r.ledger, **full._dcf_kw(r)).get("judg") or {}    # noqa: SLF001
+    hist = {**(judg.get("cash_hist") or {}), **(judg.get("opex_hist") or {})}
+    said = []
+    for item in lack:
+        steady = item in OJ.steady_items(a.market)
+        past = [x for x in hist.get(item.removeprefix("稳态") if steady else item) or [] if x is not None][-3:]
+        if not past:
+            raise SystemExit(f"{item} 没有历史数，补不出来，请重跑第③步")
+        v = str(round(sum(past) / len(past), 6))
+        note = "旧判断项没有这一项，按当时的规则取近三年均值；只供对比写法，没有经过判断和审核"
+        d["steady_rows" if steady else "opex_rows"] += [
+            {"driver": ("steady:" if steady else "opex:") + item, "year": y, "bear": v, "base": v, "bull": v,
+             "note": note, "bases": [], "proposed": {"bear": v, "base": v, "bull": v}}
+            for y in ([0] if steady else range(1, OJ.JUDGED_YEARS + 1))]
+        said.append(f"{item} {float(v):.2%}")
+    path.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+    return said
+
+
+def freeze(src: Path, dst: Path, approved_by: str, snapshots: str, *, old: bool = False) -> Path:
     from ir_agent.pipeline import run
     copy_dir(src, dst)
     st = json.loads((dst / "state.json").read_text(encoding="utf-8"))
@@ -65,6 +97,8 @@ def freeze(src: Path, dst: Path, approved_by: str, snapshots: str) -> Path:
         raise SystemExit(f"{src}/state.json 里没有写清公司、报告期或分析时点")
     as_of = date.fromisoformat(st["as_of"])
     r = run(st["code"], year=int(m[1]), as_of=as_of, snapshot_dir=snapshots, period_suffix=m[2])
+    if old and (said := fill_old(dst / full.ASSUMPTIONS_JSON, r, as_of)):
+        print("  · 只供对比写法：旧判断项缺的科目按近三年均值补上：" + "、".join(said))
     real, full.make_client = full.make_client, _no_model
     try:
         o = full.run_valuation(st["code"], r, as_of, dst, approved_by, snapshot_dir=snapshots, freeze_only=True)
@@ -163,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
         x.add_argument("dst", type=Path)
     f.add_argument("--approved-by", required=True, help="判断项的批准人")
     f.add_argument("--snapshots", default="snapshots")
+    f.add_argument("--fill-old", action="store_true", help="旧判断项缺的科目按近三年均值补上，只供对比写法")
     for x in (w, s):
         x.add_argument("--paid", action="store_true", help="确认这次会调用模型、花额度")
         x.add_argument("--model", default=None)
@@ -173,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     try:
         if a.cmd == "freeze":
-            print(f"已存下：{freeze(a.src, a.dst, a.approved_by, a.snapshots)}")
+            print(f"已存下：{freeze(a.src, a.dst, a.approved_by, a.snapshots, old=a.fill_old)}")
             return 0
         if not a.paid:
             print("这一步会调用模型、花额度。确认后加上 --paid 再运行。", file=sys.stderr)

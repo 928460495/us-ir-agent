@@ -259,3 +259,48 @@ def test_真的估值阶段走到写作前就停(tmp_path, monkeypatch):
     S._value_with_debate(tmp_path, monkeypatch, debate_md="", dnote="", seen=seen)
     assert WI.load(tmp_path).texts.valuation == "DCF"
     assert not any("写作输入未存下" in x for x in seen["skipped"])
+
+
+# ── 旧判断项缺后来才要求的科目：只在对比试跑时补 ──
+_HIST = {"opex_hist": {"years": ["2021", "2022", "2023", "2024", "2025"], "其他经营费用率": [.9, .01, None, .02, .06], "研发费用率": [0, 0, 0]},
+         "cash_hist": {"years": ["2023", "2024", "2025"], "资本开支率": [.04, .05, .06], "有效税率": [.17, .19, .18]}}
+
+
+def _old_rows(path, market="us"):
+    from ir_agent import opex_judg as OJ
+    row = lambda kind, x, y: {"driver": f"{kind}:{x}", "year": y, "bear": "0.2", "base": "0.2", "bull": "0.2", "note": "原来的", "bases": []}
+    late = ("其他经营费用率", "资本开支率", "有效税率")
+    path.write_text(json.dumps({"market": market, "rows": [], "handoff": {"留着": 1},
+        "opex_rows": [row("opex", x, y) for x in OJ.judged_items(market) if x not in late for y in range(1, 6)],
+        "steady_rows": [row("steady", x, 0) for x in OJ.steady_items(market) if x != "稳态其他经营费用率"]}, ensure_ascii=False), encoding="utf-8")
+
+
+def test_旧判断项缺的科目按近三年均值补_写明只供对比(tmp_path, monkeypatch):
+    from ir_agent import assume, dcf, opex_judg as OJ
+    p = tmp_path / full.ASSUMPTIONS_JSON
+    _old_rows(p)
+    before = json.loads(p.read_text(encoding="utf-8"))
+    r = SimpleNamespace(code="KO", ledger=None)
+    monkeypatch.setattr(full, "_dcf_kw", lambda r: {})
+    monkeypatch.setattr(dcf, "calibrate_only", lambda code, **k: {"judg": _HIST})
+    said = RR.fill_old(p, r, AS_OF)
+    assert said == ["其他经营费用率 3.00%", "资本开支率 5.00%", "有效税率 18.00%", "稳态其他经营费用率 3.00%"]
+    after = json.loads(p.read_text(encoding="utf-8"))
+    n, m = len(before["opex_rows"]), len(before["steady_rows"])
+    assert after["opex_rows"][:n] == before["opex_rows"] and after["steady_rows"][:m] == before["steady_rows"]     # 原来签过字的不动
+    assert after["handoff"] == before["handoff"] and all("只供对比" in x["note"] for x in after["opex_rows"][n:] + after["steady_rows"][m:])
+    a, edits = assume.from_json(after, code="KO")
+    assert OJ.missing_items(a) == [] and not edits
+    assert RR.fill_old(p, r, AS_OF) == []                               # 不缺时不动
+
+
+def test_没有历史数就不补(tmp_path, monkeypatch):
+    from ir_agent import dcf
+    p = tmp_path / full.ASSUMPTIONS_JSON
+    _old_rows(p)
+    monkeypatch.setattr(full, "_dcf_kw", lambda r: {})
+    monkeypatch.setattr(dcf, "calibrate_only", lambda code, **k: {"judg": {}})
+    raw = p.read_bytes()
+    with pytest.raises(SystemExit, match="没有历史数"):
+        RR.fill_old(p, SimpleNamespace(code="KO", ledger=None), AS_OF)
+    assert p.read_bytes() == raw
