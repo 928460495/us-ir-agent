@@ -93,6 +93,33 @@ def _cache_index_path(store, source: str, url: str) -> Path:
     return Path(store.root) / "_cache" / f"{source}_{hashlib.md5(url.encode()).hexdigest()[:12]}.json"
 
 
+def cached_path(store, source: str, url: str) -> Path | None:
+    """`fetch_text_cached` 给这个网址留的快照文件；没有就是 None。"""
+    try:
+        sid = json.loads(_cache_index_path(store, source, url).read_text(encoding="utf-8"))["source_id"]
+    except (OSError, ValueError, KeyError):
+        return None
+    path = Path(store.path_for(sid))
+    return path if path.exists() else None
+
+
+def copy_name(url: str) -> str:
+    """申报文件副本的文件名：受理号加原文件名。不同申报的附件常常同名（ex99-1.htm），只用原名会互相覆盖。"""
+    acc, _, name = url.rpartition("/")
+    return f"{acc.rsplit('/', 1)[-1]}_{name}" if "sec.gov/Archives/" in url else name
+
+
+def keep_copy(folder, url: str, html: str) -> None:
+    """把抓到的申报文件原文存一份，给人点开看。存不下来不影响研究。"""
+    if folder is None:
+        return
+    try:
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        (Path(folder) / copy_name(url)).write_text(html, encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _cache_index_put(store, source: str, url: str, fetched: datetime, sid: str) -> None:
     p = _cache_index_path(store, source, url)
     p.parent.mkdir(parents=True, exist_ok=True)

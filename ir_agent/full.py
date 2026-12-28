@@ -857,7 +857,7 @@ def _load_announce(code: str, r, as_of: date, out: Path,
             from ir_agent.sources.edgar_filings import gather_us
             sub = r.store.load(r.sec_meta["submissions_sid"]).payload
             res = gather_us(sub=sub, as_of=as_of, corpus=r.corpus, store=r.store,
-                            company=sub.get("name") or code)
+                            company=sub.get("name") or code, cache_dir=out / "pdf")
             _note_pending_8k(r, res)
             # 电话会纪要（defeatbeta 转存）一并放进公告结果，随之落盘、第二阶段读回
             from ir_agent.sources.transcripts import fetch_transcripts
@@ -1240,7 +1240,8 @@ def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None
     view.unquantified = [f for f in strategy.Force
                          if f not in strategy.anchors(r.ledger, r.period, as_of, spot)]
     r.strategy_view = view          # 情景分析要用它识别出的关键不确定性
-    return _marked_summary(view), _marked_summary(view), sec_err
+    gap = sections.gap_note() if hasattr(sections, "gap_note") else ""
+    return _marked_summary(view), _marked_summary(view), sec_err or gap
 
 
 def _load_value_chain(r, as_of: date, client, *, out: Path | None = None,
@@ -2172,8 +2173,9 @@ def _build_evidence(r, code: str):
 
     if (frozen := getattr(r, "frozen_evidence", None)) is not None:      # 只重写研报：用存下来的那一份
         return frozen
-    return Evidence(annual=annual_text(getattr(r, "sections", None)),
-                    corpus=r.corpus, peers=_peer_names(code))
+    secs = getattr(r, "sections", None)
+    return Evidence(annual=annual_text(secs), corpus=r.corpus, peers=_peer_names(code),
+                    annual_full="\n".join(x for _, x in secs.full_texts()) if hasattr(secs, "full_texts") else "")
 
 
 def _debate_banner(debate_md: str, dnote: str) -> str:

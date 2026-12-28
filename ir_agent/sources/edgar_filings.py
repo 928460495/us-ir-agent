@@ -92,7 +92,8 @@ def pending_report(sub: dict, as_of: date) -> str:
 
 
 def gather_us(*, sub: dict, as_of: date, corpus, store, company: str,
-              months: int = 12) -> AnnounceResult:
+              months: int = 12, cache_dir=None) -> AnnounceResult:
+    """`cache_dir`：入库的每份申报原文在这里留一个副本（文件名见 `edgar.copy_name`）；不给就不留。"""
     res = AnnounceResult()
     r = sub.get("filings", {}).get("recent", {})
     cik = int(sub.get("cik") or 0)
@@ -140,20 +141,21 @@ def gather_us(*, sub: dict, as_of: date, corpus, store, company: str,
         if corpus.add_if_visible(doc):
             res.docs.append(doc)
             res.picked += 1
+            edgar.keep_copy(cache_dir, url, html)
         # 业绩 8-K 里捆绑的其他实质事项（换 CEO、重组、重大协议）在主文档里，EX-99 往往不写
         also = next((x for x in ITEM_NAMES if x in items and x != EARNINGS), None) if picked == EARNINGS else None
         if also:
             _add_main(res, f"{base}/{r['primaryDocument'][i]}", also, acc=acc, filed=filed, as_of=as_of,
-                      corpus=corpus, store=store, company=company)
+                      corpus=corpus, store=store, company=company, cache_dir=cache_dir)
         if idx is not None:
             _add_exhibits(res, idx, url, acc=acc, filed=filed, as_of=as_of, corpus=corpus,
-                          store=store, company=company)
+                          store=store, company=company, cache_dir=cache_dir)
     res.pending_8k_sid = latest_pr[1] if latest_pr else ""
     return res
 
 
 def _add_main(res: AnnounceResult, url: str, item: str, *, acc: str, filed: date, as_of: date, corpus,
-              store, company: str) -> None:
+              store, company: str, cache_dir=None) -> None:
     """业绩 8-K 的主文档另存一篇，按捆绑的那个事项命名。取失败只记说明。"""
     try:
         html, _ = edgar.get_text(url, {}, "sec_8k_doc", store)
@@ -170,10 +172,11 @@ def _add_main(res: AnnounceResult, url: str, item: str, *, acc: str, filed: date
     if corpus.add_if_visible(doc):
         res.docs.append(doc)
         res.picked += 1
+        edgar.keep_copy(cache_dir, url, html)
 
 
 def _add_exhibits(res: AnnounceResult, idx: str, main_url: str, *, acc: str, filed: date,
-                  as_of: date, corpus, store, company: str) -> None:
+                  as_of: date, corpus, store, company: str, cache_dir=None) -> None:
     """业绩附件逐个入库。单个附件取失败只记说明 —— 主新闻稿已经入库，不受影响。"""
     for kind, url in _other_exhibits(idx, main_url):
         try:
@@ -191,3 +194,4 @@ def _add_exhibits(res: AnnounceResult, idx: str, main_url: str, *, acc: str, fil
         if corpus.add_if_visible(doc):
             res.docs.append(doc)
             res.picked += 1
+            edgar.keep_copy(cache_dir, url, html)
