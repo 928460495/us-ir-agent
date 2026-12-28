@@ -145,4 +145,4 @@ def test_因子提示词不传时逐字不变():
 def test_行业多年数据的说明():
     us, cn = topics.topics(CODE)[-1], topics.topics("600519")[-1]
     assert "EIA" in us.guide and "招股说明书" not in us.guide and "招股说明书" in cn.guide and "EIA" not in cn.guide
-    assert all("Excel" in t.guide and "{" not in t.guide for t in (us, cn))
+    assert all(".xlsx" in t.guide and "{" not in t.guide for t in (us, cn))
