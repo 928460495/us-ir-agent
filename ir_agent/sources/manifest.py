@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from ir_agent.sources.edgar import cached_path, copy_name
 from ir_agent.sources.external import Tier
 
 # 结构性缺口：这些来源的数字从文本抽出，未保留原始接口响应。
@@ -143,9 +144,12 @@ def collect_rows(ledger, corpus=None, pdf_dir=None, peers: tuple = (),
         # 而 PDF 明明缓存着。`announce.gather` 用 `_download(url, cache_dir)`
         # 缓存，文件名就是网址末段。没缓存的留空，不编路径。
         local = ""
-        if is_ann and pdf_dir and (name := url.rsplit("/", 1)[-1]):
+        if is_ann and pdf_dir and (name := copy_name(url)):
             if (p := Path(pdf_dir) / name).exists():
                 local = str(p)
+        # 同业 10-K 体积大，不另存副本，直接指向抓取时留下的快照
+        if not local and store is not None and getattr(d, "channel", "") == "peer_filing":
+            local = str(cached_path(store, "sec_10k_peer", url) or "")
         rows.append(SourceRow(
             kind=(_CHANNEL_KIND.get(getattr(d, "channel", ""), "公司公告") if is_ann
                   else "通讯社" if getattr(d, "tier", None) is Tier.NEWSWIRE else "外部文档"),

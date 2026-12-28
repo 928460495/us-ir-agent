@@ -19,6 +19,20 @@ PROMPT_LIMIT = 6000
 _KEYS = ("business", "core_competency", "outlook", "industry_view")
 
 
+def _parts(sections: list) -> list[str]:
+    """各节的开头合起来放进 `PROMPT_LIMIT`，整段摘录接在后面。
+
+    提示词只取全文的前 `PROMPT_LIMIT` 字。原先整节接整节，第一节「业务」就占满了，竞争与管理层讨论
+    从来进不了提示词。短的一节用不完的份额让给其余各节。"""
+    room = PROMPT_LIMIT - sum(len(s.label) + 5 for s in sections)
+    share: dict[str, int] = {}
+    for i, s in enumerate(sorted(sections, key=lambda s: len(s.text))):
+        share[s.key] = min(len(s.text), room // (len(sections) - i))
+        room -= share[s.key]
+    heads = [f"【{s.label}】\n{s.text[:share[s.key]]}" for s in sections]
+    return heads + [f"【{s.label}（接上）】\n{s.text[share[s.key]:]}" for s in sections if len(s.text) > share[s.key]]
+
+
 def peer_10k_docs(r, as_of: date) -> tuple[list[Document], list[str]]:
     from ir_agent.sources import edgar
 
@@ -42,7 +56,7 @@ def peer_10k_docs(r, as_of: date) -> tuple[list[Document], list[str]]:
         except Exception as e:                              # noqa: BLE001
             notes.append(f"{t} {b.name}：同业 10-K 取不到（{e.__class__.__name__}）")
             continue
-        parts = [f"【{s.label}】\n{s.text}" for k in _KEYS if (s := ss.get(k)) is not None]
+        parts = _parts([s for k in _KEYS if (s := ss.get(k)) is not None])
         if not parts:
             notes.append(f"{t} {b.name}：10-K 里没抽到业务 / 竞争 / 管理层讨论章节")
             continue
