@@ -857,7 +857,7 @@ def _load_announce(code: str, r, as_of: date, out: Path,
             from ir_agent.sources.edgar_filings import gather_us
             sub = r.store.load(r.sec_meta["submissions_sid"]).payload
             res = gather_us(sub=sub, as_of=as_of, corpus=r.corpus, store=r.store,
-                            company=sub.get("name") or code)
+                            company=sub.get("name") or code, cache_dir=out / "pdf")
             _note_pending_8k(r, res)
             # 电话会纪要（defeatbeta 转存）一并放进公告结果，随之落盘、第二阶段读回
             from ir_agent.sources.transcripts import fetch_transcripts
