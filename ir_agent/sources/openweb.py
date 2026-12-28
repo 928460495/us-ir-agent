@@ -478,6 +478,25 @@ def module_prompt(module: str, *, company: str, code: str, industry: str, as_of:
         as_of=as_of.isoformat(), market_rules=rules)
 
 
+def topic_prompt(name: str, guide: str, *, company: str, code: str, industry: str, as_of: date,
+                 context: dict[str, str]) -> str:
+    """只查一个主题的检索提示词（分主题收集，`sources/topics.py`）。`guide` 为空 = 请它自己定行业专属主题。"""
+    mk = _mk(code)
+    per_slot = PER_SLOT_US if mk == "us" else PER_SLOT
+    ctx = {k: v.strip() for k, v in (context or {}).items() if v and v.strip()}
+    regulators = ctx.pop("本行业监管机构", "") if mk == "us" else ""
+    rules = (_US_RULES.format(unfetchable="、".join(UNFETCHABLE_US),
+                              regulators=f"\n     本行业监管机构官网：{regulators}" if regulators else "")
+             if mk == "us" else _CN_RULES)
+    done = "、".join(s for m in MODULES for s in module_slots(m, code))
+    ask = f"- {name}：{guide}" if guide else f"（下面这些主题已有别人在查，不要再给：{done}）"
+    return _MODULE_PROMPT.format(
+        market="美股" if mk == "us" else " A 股", name=name, company=company or code, code=code,
+        industry=industry or "未知", context_block="".join(f"\n{k}：\n{v}\n" for k, v in ctx.items()), per_slot=per_slot,
+        theme_guide=ask, extra_block="" if guide else _EXTRA_BLOCK.format(n=EXTRA_THEMES, per_slot=per_slot),
+        as_of=as_of.isoformat(), market_rules=rules)
+
+
 def gather_module(client, module: str, *, code: str, company: str, industry: str, as_of: date,
                   corpus, context: dict[str, str] | None = None,
                   company_hosts: tuple[str, ...] = (), fallback=None) -> OpenWebResult:
@@ -1330,8 +1349,9 @@ def _search_us(client, res: OpenWebResult, **kw) -> str:
 
 def _ingest(raw: str, slots: tuple[str, ...], res: OpenWebResult, corpus, as_of: date,
             per_slot: dict[str, int], per_slot_cap: int, max_docs: int,
-            company_hosts: tuple[str, ...] = (), module: str = "") -> None:
-    """模型给的候选行 → 逐个抓正文 → 入语料库，记进 `res`。`per_slot` 由调用方持有（补搜时累计）。"""
+            company_hosts: tuple[str, ...] = (), module: str = "", failed: list[str] | None = None) -> None:
+    """模型给的候选行 → 逐个抓正文 → 入语料库，记进 `res`。`per_slot` 由调用方持有（补搜时累计）。
+    `failed`：给了就逐条记下打不开的「网址：原因」（不去重），分主题收集据此请同一个 agent 换网址。"""
     seen = {d.url for d in corpus.docs}
     # 去重键集合：存的是去掉 URL 前缀之后的诊断部分，不是完整消息——
     # 见 `OpenWebResult.fetch_failed_reasons` 字段注释。
@@ -1378,6 +1398,8 @@ def _ingest(raw: str, slots: tuple[str, ...], res: OpenWebResult, corpus, as_of:
             # **未截断**的 `msg` 上切出诊断部分作为去重键，`msg` 本身
             # 才轮到截断、只用于落盘展示。
             msg = str(e).strip() or e.__class__.__name__
+            if failed is not None:
+                failed.append(msg if cand.url in msg else f"{cand.url}：{msg}")
             # `split("：", 1)[-1]` 没有找到"："时原样返回整条字符串，
             # 兜住 `msg` 恰好不含"："的边角情况（比如 `e.__class__.
             # __name__` 兜底分支），行为退化成按整条消息去重，不会因此
@@ -1592,8 +1614,9 @@ def _doc_from_json(raw: dict) -> Document:
                     slot=_str_field(raw, "slot") if "slot" in raw else "")
 
 
-def save(res: OpenWebResult, path: Path | str) -> None:
-    Path(path).write_text(json.dumps({
+def dump(res: OpenWebResult) -> dict:
+    """能写成 JSON 的一份；`restore` 读回。"""
+    return {
         "docs": [_doc_to_json(d) for d in res.docs],
         "missing_slots": res.missing_slots,
         "refilled": res.refilled,
@@ -1603,7 +1626,11 @@ def save(res: OpenWebResult, path: Path | str) -> None:
         "model_dated": res.model_dated,
         "host_check_degraded": res.host_check_degraded,
         "search_failed": res.search_failed,
-    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    }
+
+
+def save(res: OpenWebResult, path: Path | str) -> None:
+    Path(path).write_text(json.dumps(dump(res), ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def load(path: Path | str, corpus) -> OpenWebResult:
@@ -1636,7 +1663,11 @@ def load(path: Path | str, corpus) -> OpenWebResult:
         raw = json.loads(p.read_text(encoding="utf-8"))
     except Exception:                                       # noqa: BLE001
         return OpenWebResult()
+    return restore(raw, corpus)
 
+
+def restore(raw, corpus) -> OpenWebResult:
+    """`dump` 的内容读回并入语料库；损坏时的处置见 `load`。"""
     try:
         res = OpenWebResult(
             missing_slots=_str_list_field(raw, "missing_slots"),

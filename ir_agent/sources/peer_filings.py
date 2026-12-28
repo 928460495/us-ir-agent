@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from datetime import date
 
+from ir_agent.sources import topics
+from ir_agent.sources.annual_sections import SECTION_LABELS
 from ir_agent.sources.external import Document, Tier
 from ir_agent.sources.tenk import extract_sections, latest_10k
 
@@ -60,6 +62,8 @@ def peer_10k_docs(r, as_of: date) -> tuple[list[Document], list[str]]:
         if not parts:
             notes.append(f"{t} {b.name}：10-K 里没抽到业务 / 竞争 / 管理层讨论章节")
             continue
+        if topics.flow() == topics.TOPICS:         # 有 agent 读全文：各节全文接在后面，提示词开头那一段不变
+            parts += [f"【{SECTION_LABELS.get(k, k)}（全文）】\n{ss.full[k]}" for k in _KEYS if len(ss.full.get(k, "")) > len(getattr(ss.get(k), "text", ""))]
         docs.append(Document(
             doc_id=f"peer10k_{t}_{tk.accession}", url=tk.url,
             title=f"{b.name} 10-K（财年截至 {tk.report_date.isoformat()}）：业务、竞争与管理层讨论",
